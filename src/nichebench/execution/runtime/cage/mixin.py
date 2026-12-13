@@ -27,14 +27,17 @@ import os
 import shutil
 import signal
 import subprocess
+import sys
 import tempfile
 import time
 from datetime import datetime, timezone
 from pathlib import Path
-from threading import Thread
-from typing import Any, Dict, List, Optional, Tuple
+from threading import Thread, current_thread, main_thread
+from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from nichebench.core.datamodel import TestCaseSpec
+from nichebench.execution import cancellation
+from nichebench.execution.cancellation import CancellationToken, OperationCancelled
 from nichebench.execution.runtime.cage import retry as cage_retry
 from nichebench.execution.runtime.capture import CaptureAttempt, CaptureSession, EventJournal
 from nichebench.execution.runtime.capture.errors import CaptureError
@@ -79,6 +82,146 @@ CONTAINER_REAP_TIMEOUT_SECONDS = 5.0
 # Reader threads normally see EOF as soon as the child's process group is
 # signalled; the cap only guards a wedged pipe.
 STREAM_DRAIN_TIMEOUT_SECONDS = 5.0
+
+# Poll interval used while waiting for the cage command.  It bounds how long
+# a cancelled run keeps its docker CLI child alive when no watchdog poll is
+# configured.
+CANCEL_POLL_SECONDS = 0.25
+
+
+def _terminate_child_process(proc: "subprocess.Popen[str]") -> Tuple[str, str]:
+    """Kill the child process and drain whatever it already wrote.
+
+    Args:
+        proc: The running child process.
+
+    Returns:
+        Tuple of (stdout, stderr) collected before the child died.
+    """
+    with contextlib.suppress(Exception):
+        proc.kill()
+    try:
+        stdout_text, stderr_text = proc.communicate(timeout=STREAM_DRAIN_TIMEOUT_SECONDS)
+    except Exception:  # noqa: BLE001 - the run is over either way
+        return "", ""
+    return stdout_text, stderr_text
+
+
+def _spawn_signal_region(scope: Optional["cancellation.CancellationScope"]) -> contextlib.AbstractContextManager[Any]:
+    """Park signal exceptions across a spawn-and-assign window.
+
+    A signal landing between ``Popen`` returning and the assignment storing
+    the handle would unwind with no process to clean up, orphaning the child
+    (and on the cage path, the container it started).  Deferring makes the
+    parked exception surface only after the handle is bound, so the normal
+    cleanup paths stop the child.  Main thread only: signal handlers run
+    there, and a worker thread parking the main thread's interruption would
+    re-raise it on the wrong thread.
+    """
+    if scope is None or current_thread() is not main_thread():
+        return contextlib.nullcontext()
+    return scope.defer_signals()
+
+
+def _run_cage_command(
+    command: List[str],
+    timeout_seconds: float,
+    token: Optional[CancellationToken] = None,
+) -> Tuple[str, str, int]:
+    """Run the cage command with cooperative cancellation support.
+
+    Without a cancellation token the historical ``subprocess.run`` call is
+    used unchanged.  With one, the command runs through ``Popen`` so the
+    token can be polled while the child is alive: an interrupted run stops
+    the docker CLI instead of blocking until the hard timeout.
+
+    Args:
+        command: Command line to execute.
+        timeout_seconds: Hard timeout for the command.
+        token: Optional cancellation token observed while the command runs.
+
+    Returns:
+        Tuple of (stdout, stderr, returncode).
+
+    Raises:
+        subprocess.TimeoutExpired: The command exceeded ``timeout_seconds``.
+        OperationCancelled: The run was cancelled while the command ran.
+        KeyboardInterrupt: The run was interrupted while the command ran.  In
+            every unwinding case the child is stopped first and its partial
+            output is attached to the exception for the caller's run log.
+    """
+    if token is None:
+        result = subprocess.run(
+            command,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=timeout_seconds,
+            check=False,
+        )
+        return result.stdout, result.stderr, result.returncode
+
+    if token.cancelled:
+        # A cancelled run must not start a container at all.
+        raise OperationCancelled(token.reason)
+
+    # A signal must not land between ``Popen`` returning and ``proc`` being
+    # bound: unwinding from there would lose the handle and orphan the child.
+    # The deferral also covers the spawn call itself.
+    scope = cancellation.current_scope()
+    proc: Optional[subprocess.Popen[str]] = None
+    child_stopped = False
+    try:
+        with _spawn_signal_region(scope):
+            proc = subprocess.Popen(
+                command,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+            )
+        deadline = time.monotonic() + timeout_seconds
+        while True:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                break
+            try:
+                stdout_text, stderr_text = proc.communicate(timeout=min(remaining, CANCEL_POLL_SECONDS))
+            except subprocess.TimeoutExpired:
+                if token.cancelled:
+                    partial_stdout, partial_stderr = _terminate_child_process(proc)
+                    child_stopped = True
+                    cancelled = OperationCancelled(token.reason)
+                    # Keep the partial output so the caller can write a run log.
+                    cancelled.partial_stdout = partial_stdout
+                    cancelled.partial_stderr = partial_stderr
+                    raise cancelled from None
+                continue
+            return stdout_text, stderr_text, proc.returncode
+    except OperationCancelled as exc:
+        # Only the token-cancel branch above stops the child before raising;
+        # a signal-raised OperationCancelled (a real SIGTERM) has not, so stop
+        # the child here instead of assuming the cleanup already happened.
+        if proc is not None and not child_stopped:
+            exc.partial_stdout, exc.partial_stderr = _terminate_child_process(proc)
+        raise
+    except BaseException as exc:
+        # An interrupt (or any other unwinding exception) must not leave the
+        # docker CLI child alive: stop it before propagating, and keep whatever
+        # it produced so the caller can still write a run log.
+        if proc is not None:
+            partial_stdout, partial_stderr = _terminate_child_process(proc)
+            # ``BaseException`` has no such attributes by default; attach them so
+            # the caller's run log can show what the child produced.
+            setattr(exc, "partial_stdout", partial_stdout)
+            setattr(exc, "partial_stderr", partial_stderr)
+        raise
+
+    assert proc is not None  # the loop only breaks after the child spawned
+    stdout_text, stderr_text = _terminate_child_process(proc)
+    raise subprocess.TimeoutExpired(command, timeout_seconds, output=stdout_text, stderr=stderr_text)
 
 
 def _resolve_task_input(
@@ -441,7 +584,19 @@ class CageExecutionMixin:
             Tuple of (mut_output, user_input, run_log, island_topology,
             effective_image, trajectory).  ``trajectory`` is ``None`` if capture
             fails (best-effort); ``run_log`` always contains stdout/stderr.
+
+        Raises:
+            OperationCancelled: The run was cancelled while the cage ran.
         """
+        # The cancellation scope of the run this cage belongs to (bound to the
+        # worker thread by the parallel executor).  ``None`` when the cage is
+        # driven outside a cancellable run.
+        scope = cancellation.current_scope()
+        token: Optional[CancellationToken] = scope.token if scope is not None else None
+        if token is not None:
+            # A cancelled run must not start a container at all.
+            token.raise_if_cancelled()
+
         if isinstance(workspace, _executor_globals().Workspace):
             workspace_host_path = Path(workspace.path).resolve()
         else:
@@ -742,15 +897,57 @@ class CageExecutionMixin:
         use_popen_path = watchdog_enable or capture is not None
         termination_reason = "normal_exit"
 
+        def _teardown_signal_region() -> contextlib.AbstractContextManager[Any]:
+            """Park a repeated SIGINT/SIGTERM while sequential teardown runs.
+
+            Same rule as the runtime flow finaliser: only the main thread (the
+            thread signals are delivered to) can park them, and which region
+            is used depends on what is already unwinding this call — an
+            interruption in flight suppresses so the first signal keeps
+            propagating unchanged (exit code 130/143), nothing in flight
+            defers so the teardown finishes and the parked interruption is
+            raised right after it.  On a worker thread the main thread's own
+            drain waits for this teardown, so a region here would only swallow
+            that interruption.
+            """
+            if scope is None or current_thread() is not main_thread():
+                return contextlib.nullcontext()
+            if isinstance(sys.exc_info()[1], (KeyboardInterrupt, OperationCancelled)):
+                return scope.suppress_signal_exceptions()
+            return scope.defer_signals()
+
         def _force_remove_cage_container() -> None:
-            with contextlib.suppress(subprocess.TimeoutExpired):
-                subprocess.run(
-                    ["docker", "rm", "-f", container_name],
-                    check=False,
-                    capture_output=True,
-                    text=True,
-                    timeout=CONTAINER_REAP_TIMEOUT_SECONDS,
-                )
+            """Force-remove the cage container even when a signal lands here.
+
+            Teardown is sequential (stop the child, drain, remove), so a
+            second SIGINT/SIGTERM arriving inside ``docker rm -f`` must not
+            abandon the removal and leak the container.  With a scope on the
+            main thread the repeat signal is parked for the duration; a
+            directly raised ``KeyboardInterrupt`` (no scope, or handlers not
+            installed) aborts the attempt and is retried once.  ``OSError``
+            is swallowed like a timeout: a missing docker CLI must not
+            replace the exception already unwinding this run.
+            """
+
+            def _attempt() -> None:
+                with contextlib.suppress(subprocess.TimeoutExpired, OSError):
+                    subprocess.run(
+                        ["docker", "rm", "-f", container_name],
+                        check=False,
+                        capture_output=True,
+                        text=True,
+                        timeout=CONTAINER_REAP_TIMEOUT_SECONDS,
+                    )
+
+            attempted = False
+            try:
+                with _teardown_signal_region():
+                    _attempt()
+                    attempted = True
+            except KeyboardInterrupt:
+                if not attempted:
+                    _attempt()
+                raise
 
         def _finalize_capture(reason: str) -> None:
             if capture is None or capture_attempt is None:
@@ -781,26 +978,25 @@ class CageExecutionMixin:
             (output_island_host / "run.log").write_text(run_log, encoding="utf-8")
             return run_log
 
+        cancel_callback: Optional[Callable[[], None]] = None
+
         try:
             run_start = datetime.now(tz=timezone.utc)
             if not use_popen_path:
-                # --- Historical subprocess.run path (watchdog off, capture off) ---
+                # --- Historical path (watchdog off, capture off) ---
                 try:
-                    result = subprocess.run(
-                        command,
-                        capture_output=True,
-                        text=True,
-                        encoding="utf-8",
-                        errors="replace",
-                        timeout=timeout_seconds,
-                        check=False,
-                    )
+                    stdout_text, stderr_text, returncode = _run_cage_command(command, timeout_seconds, token)
+                    if token is not None and token.cancelled:
+                        # The child was stopped by the interrupt (a terminal
+                        # SIGINT reaches the whole process group), not by the
+                        # agent: this is not a failed run.
+                        raise OperationCancelled(token.reason)
                     run_end = datetime.now(tz=timezone.utc)
-                    run_log = _write_run_log("STDOUT:", result.stdout, result.stderr)
-                    if result.returncode != 0:
+                    run_log = _write_run_log("STDOUT:", stdout_text, stderr_text)
+                    if returncode != 0:
                         _salvage_session_state(datetime.now(tz=timezone.utc))
                         raise RuntimeError(
-                            result.stderr.strip() or f"Container OpenCode command failed with exit {result.returncode}"
+                            stderr_text.strip() or f"Container OpenCode command failed with exit {returncode}"
                         )
 
                     # Best-effort trajectory capture from cage state SQLite
@@ -818,7 +1014,24 @@ class CageExecutionMixin:
                     except Exception:
                         pass  # Trajectory capture is best-effort; never crash the run
 
-                    return result.stdout.strip(), task_input, run_log, island_topology, image, trajectory
+                    return stdout_text.strip(), task_input, run_log, island_topology, image, trajectory
+                except (OperationCancelled, KeyboardInterrupt) as exc:
+                    # The docker CLI is gone but the container it started may
+                    # still be running: remove it before unwinding.  This is
+                    # the historical (non-polling) path, so nothing else stops
+                    # the cage on an interrupt.  The region keeps a second
+                    # signal from aborting the removal (and the run log)
+                    # halfway through.
+                    with _teardown_signal_region():
+                        _force_remove_cage_container()
+                        _write_run_log(
+                            "STDOUT (partial, cancelled):"
+                            if isinstance(exc, OperationCancelled)
+                            else "STDOUT (partial, interrupted):",
+                            getattr(exc, "partial_stdout", ""),
+                            getattr(exc, "partial_stderr", ""),
+                        )
+                    raise
                 except subprocess.TimeoutExpired as exc:
                     _force_remove_cage_container()
                     run_end = datetime.now(tz=timezone.utc)
@@ -868,18 +1081,19 @@ class CageExecutionMixin:
             stop_idle_seconds = float(runtime_config.get("runtime_watchdog_stop_idle_seconds", 240))
             inactivity_seconds = float(runtime_config.get("runtime_watchdog_inactivity_seconds", 600))
 
-            # With capture on, the reader threads must be able to see EOF, so the
-            # child gets its own process group: signalling the group tears down
-            # the whole tree (the docker CLI and anything it spawned) instead of
-            # leaving a grandchild holding the pipes open.
-            proc = subprocess.Popen(
-                command,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE,
-                start_new_session=capture is not None,
-            )
+            # Everything the teardown handler needs is defined before the child
+            # is spawned: a failure (or a signal) anywhere after ``Popen`` —
+            # even before the reader threads start — must reach a handler that
+            # stops the child and removes the container instead of leaking them.
+            proc: Optional[subprocess.Popen[bytes]] = None
             stdout_chunks: List[str] = []
             stderr_chunks: List[str] = []
+            t_stdout: Optional[Thread] = None
+            t_stderr: Optional[Thread] = None
+            last_db_marker: Optional[str] = None
+            last_activity_mono = time.monotonic()
+            run_start_mono = time.monotonic()
+            watchdog_marker: Optional[str] = None
 
             def _reader(stream: Any, buf: List[str], spool: Any = None) -> None:
                 if stream is None:
@@ -906,21 +1120,9 @@ class CageExecutionMixin:
                     if capture is not None:
                         capture.stop_capture(f"stream_reader_failed:{type(exc).__name__}")
 
-            t_stdout = Thread(target=_reader, args=(proc.stdout, stdout_chunks, capture_spool_stdout))
-            t_stderr = Thread(target=_reader, args=(proc.stderr, stderr_chunks, capture_spool_stderr))
-            t_stdout.daemon = True
-            t_stderr.daemon = True
-            t_stdout.start()
-            t_stderr.start()
-
-            last_db_marker: Optional[str] = None
-            last_activity_mono = time.monotonic()
-            run_start_mono = time.monotonic()
-            watchdog_marker: Optional[str] = None
-
             def _signal_process(sig: int) -> None:
                 """Signal the child, or its whole group when it owns one."""
-                if proc.poll() is not None:
+                if proc is None or proc.poll() is not None:
                     return
                 try:
                     if capture is not None:
@@ -932,23 +1134,40 @@ class CageExecutionMixin:
                         proc.terminate()
 
             def _terminate_and_drain() -> None:
-                with contextlib.suppress(Exception):
-                    if proc.poll() is None:
-                        _signal_process(signal.SIGTERM)
-                        try:
-                            proc.wait(timeout=5)
-                        except subprocess.TimeoutExpired:
-                            _signal_process(signal.SIGKILL)
-                            proc.wait(timeout=5)
-                t_stdout.join(timeout=STREAM_DRAIN_TIMEOUT_SECONDS)
-                t_stderr.join(timeout=STREAM_DRAIN_TIMEOUT_SECONDS)
-                _force_remove_cage_container()
+                try:
+                    with contextlib.suppress(Exception):
+                        if proc is not None and proc.poll() is None:
+                            _signal_process(signal.SIGTERM)
+                            try:
+                                proc.wait(timeout=5)
+                            except subprocess.TimeoutExpired:
+                                _signal_process(signal.SIGKILL)
+                                proc.wait(timeout=5)
+                    # A setup failure can leave a reader unstarted; joining it
+                    # raises, and that must not escape the teardown handler.
+                    with contextlib.suppress(RuntimeError):
+                        if t_stdout is not None:
+                            t_stdout.join(timeout=STREAM_DRAIN_TIMEOUT_SECONDS)
+                    with contextlib.suppress(RuntimeError):
+                        if t_stderr is not None:
+                            t_stderr.join(timeout=STREAM_DRAIN_TIMEOUT_SECONDS)
+                finally:
+                    # Removal is the last sequential step: a repeat signal
+                    # aborting the steps above must not be able to skip it.
+                    _force_remove_cage_container()
 
             def _drain_for_capture() -> Tuple[str, str, bool, bool]:
-                t_stdout.join(timeout=STREAM_DRAIN_TIMEOUT_SECONDS)
-                t_stderr.join(timeout=STREAM_DRAIN_TIMEOUT_SECONDS)
-                stdout_truncated = t_stdout.is_alive()
-                stderr_truncated = t_stderr.is_alive()
+                # A failure between spawning the child and starting the readers
+                # can leave a thread unstarted; joining it raises, and that
+                # must not escape the teardown handler.
+                with contextlib.suppress(RuntimeError):
+                    if t_stdout is not None:
+                        t_stdout.join(timeout=STREAM_DRAIN_TIMEOUT_SECONDS)
+                with contextlib.suppress(RuntimeError):
+                    if t_stderr is not None:
+                        t_stderr.join(timeout=STREAM_DRAIN_TIMEOUT_SECONDS)
+                stdout_truncated = t_stdout.is_alive() if t_stdout is not None else False
+                stderr_truncated = t_stderr.is_alive() if t_stderr is not None else False
                 stdout_text = "".join(stdout_chunks)
                 stderr_text = "".join(stderr_chunks)
                 if stdout_truncated or stderr_truncated:
@@ -1004,8 +1223,47 @@ class CageExecutionMixin:
                     pass
 
             try:
+                # With capture on, the reader threads must be able to see EOF,
+                # so the child gets its own process group: signalling the
+                # group tears down the whole tree (the docker CLI and anything
+                # it spawned) instead of leaving a grandchild holding the pipes
+                # open.  The spawn and the assignment sit inside a signal
+                # deferral region: a signal landing between ``Popen`` returning
+                # and ``proc`` being bound must not unwind with no handle to
+                # stop the child with.
+                with _spawn_signal_region(scope):
+                    proc = subprocess.Popen(
+                        command,
+                        stdout=subprocess.PIPE,
+                        stderr=subprocess.PIPE,
+                        start_new_session=capture is not None,
+                    )
+                t_stdout = Thread(target=_reader, args=(proc.stdout, stdout_chunks, capture_spool_stdout))
+                t_stderr = Thread(target=_reader, args=(proc.stderr, stderr_chunks, capture_spool_stderr))
+                t_stdout.daemon = True
+                t_stderr.daemon = True
+                t_stdout.start()
+                t_stderr.start()
+
+                if scope is not None:
+                    # Stop the docker CLI as soon as the run is cancelled
+                    # instead of waiting for the next watchdog poll.  The
+                    # polling loop below still owns the teardown (drain,
+                    # container removal, capture finalisation).
+                    def _cancel_child() -> None:
+                        with contextlib.suppress(Exception):
+                            _signal_process(signal.SIGTERM)
+
+                    cancel_callback = _cancel_child
+                    scope.register(cancel_callback)
+
                 while proc.poll() is None:
                     time.sleep(min(poll_seconds, 0.25) if capture is not None else poll_seconds)
+                    if token is not None and token.cancelled:
+                        # The run was cancelled: stop the agent and let the
+                        # handler below tear the cage down.
+                        termination_reason = "cancelled"
+                        raise OperationCancelled(token.reason)
                     if capture is not None and capture.capture_stopped:
                         termination_reason = "capture_storage_failed"
                         raise RuntimeError("Runtime capture storage failed; agent execution stopped")
@@ -1041,17 +1299,31 @@ class CageExecutionMixin:
                             termination_reason = watchdog_marker
                             _terminate_and_drain()
                             break
+
+                # The child exited — but a cancellation may have killed it, in
+                # which case this is not a normal (or failed) agent run.
+                if token is not None and token.cancelled:
+                    termination_reason = "cancelled"
+                    raise OperationCancelled(token.reason)
             except BaseException as exc:
-                # Any exception (including KeyboardInterrupt) escaping the polling
-                # loop must terminate the child process, force-remove the Docker
-                # container, and finalise the capture before state is deleted.
-                with contextlib.suppress(Exception):
-                    _terminate_and_drain()
-                stdout_text, stderr_text, _, _ = _drain_for_capture()
-                run_end = datetime.now(tz=timezone.utc)
-                _write_run_log("STDOUT (partial, interrupted):", stdout_text, stderr_text)
-                _write_partial_artifacts(run_end, stdout_text, stderr_text)
-                _finalize_capture(f"interrupted:{type(exc).__name__}")
+                # Any exception (including KeyboardInterrupt and a
+                # cancellation) escaping the setup or the polling loop must
+                # terminate the child process, force-remove the Docker
+                # container, and finalise the capture before state is
+                # deleted.  On the main thread a repeated signal is parked
+                # for the duration so it cannot abort this teardown halfway;
+                # the first exception keeps propagating unchanged.
+                with _teardown_signal_region():
+                    with contextlib.suppress(Exception):
+                        _terminate_and_drain()
+                    stdout_text, stderr_text, _, _ = _drain_for_capture()
+                    run_end = datetime.now(tz=timezone.utc)
+                    _write_run_log("STDOUT (partial, interrupted):", stdout_text, stderr_text)
+                    _write_partial_artifacts(run_end, stdout_text, stderr_text)
+                    if isinstance(exc, OperationCancelled):
+                        _finalize_capture("cancelled")
+                    else:
+                        _finalize_capture(f"interrupted:{type(exc).__name__}")
                 raise
 
             # Join reader threads after exit (normal or watchdog break).
@@ -1130,6 +1402,10 @@ class CageExecutionMixin:
                 raise RuntimeError("Runtime capture storage failed during finalisation")
             return mut_output, task_input, run_log, island_topology, image, trajectory
         finally:
+            if scope is not None and cancel_callback is not None:
+                # Never leave a stale callback behind: it holds a reference to
+                # the child process of this attempt.
+                scope.unregister(cancel_callback)
             if capture is not None:
                 # Idempotent: finalise() is a no-op once the descriptor is written,
                 # so the normal path above already closed journals and stopped the

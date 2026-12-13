@@ -5,10 +5,12 @@ from __future__ import annotations
 import subprocess
 import sys
 import threading
+import time
 from pathlib import Path
 
 import pytest
 
+from nichebench.execution import cancellation
 from nichebench.execution.runtime import concurrency
 
 
@@ -167,3 +169,51 @@ def test_default_slot_dir_uses_xdg_cache_home(monkeypatch, tmp_path):
     monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path))
 
     assert concurrency._cache_dir() == tmp_path / concurrency.DEFAULT_SLOT_DIR
+
+
+class TestSlotWaitObservesCancellation:
+    def test_cancelled_run_never_takes_a_slot(self, tmp_path: Path):
+        from nichebench.execution.cancellation import CancellationScope, OperationCancelled
+
+        scope = CancellationScope()
+        scope.cancel("test-cancellation")
+        cancellation.set_current_scope(scope)
+        try:
+            with (
+                pytest.raises(OperationCancelled),
+                concurrency.runtime_host_slots(1, timeout_seconds=1, root=tmp_path),
+            ):
+                pytest.fail("a cancelled run must not enter the slot body")
+        finally:
+            cancellation.clear_current_scope()
+
+        # The slot was never taken, so another acquirer gets it immediately.
+        with concurrency.runtime_host_slots(1, timeout_seconds=1, root=tmp_path):
+            pass
+
+    def test_slot_wait_stops_as_soon_as_the_run_is_cancelled(self, tmp_path: Path):
+        from nichebench.execution.cancellation import CancellationScope, OperationCancelled
+
+        holding = threading.Event()
+        release = threading.Event()
+        thread = _hold_slot(tmp_path, 1, holding, release)
+        scope = CancellationScope()
+        cancellation.set_current_scope(scope)
+        threading.Timer(0.2, lambda: scope.cancel("test-cancellation")).start()
+        try:
+            started = time.monotonic()
+            # Long timeout: the wait must end on the cancellation, not on the
+            # timeout.
+            with (
+                pytest.raises(OperationCancelled),
+                concurrency.runtime_host_slots(1, timeout_seconds=30, root=tmp_path),
+            ):
+                pytest.fail("the slot must not be taken while cancelled")
+            elapsed = time.monotonic() - started
+            assert elapsed < 10
+        finally:
+            cancellation.clear_current_scope()
+            release.set()
+            thread.join(5)
+
+        assert not thread.is_alive()

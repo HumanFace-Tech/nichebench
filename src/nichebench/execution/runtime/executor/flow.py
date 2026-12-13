@@ -33,11 +33,15 @@ Usage:
 
 from __future__ import annotations
 
+import contextlib
+import sys
 import tempfile
+import threading
 from pathlib import Path
 from typing import Any, Dict, Optional
 
 from nichebench.core.datamodel import TestCaseSpec
+from nichebench.execution import cancellation
 from nichebench.execution.diagnostics.trace import RuntimeTrace
 from nichebench.execution.result import TestResult
 from nichebench.execution.runtime import concurrency as runtime_concurrency
@@ -102,6 +106,19 @@ def execute_runtime_test(self, test_case: TestCaseSpec, trial: int = 0) -> TestR
     diagnostics_enabled = bool(self.evaluation_config.get("runtime_enable_diagnostics", True))
     trace = RuntimeTrace(test_id=test_case.id)
 
+    # Cancellation token of the run this task belongs to (bound to the worker
+    # thread by the parallel executor).  ``None`` outside a cancellable run.
+    cancellation_token = cancellation.current_token()
+
+    def _raise_if_cancelled() -> None:
+        """Stop before the next stage once the run was cancelled."""
+        if cancellation_token is not None:
+            cancellation_token.raise_if_cancelled()
+
+    # A cancelled run must not allocate a capture session, create a workspace,
+    # or start a DDEV project.
+    _raise_if_cancelled()
+
     # Stage: config_resolution  # noqa: ERA001
     executor_stages.stage_config_resolution(trace, self.evaluation_config)
     runtime_config = self.evaluation_config
@@ -132,23 +149,67 @@ def execute_runtime_test(self, test_case: TestCaseSpec, trial: int = 0) -> TestR
     profile = _executor_globals().resolve_profile("offline_cli")
     current_stage = "config_resolution"
 
+    finalized = False
+
     def _finalize_runtime() -> None:
-        """Finalise capture, trace, and workspace after the run (or a slot timeout)."""
-        executor_cleanup.finalize_capture(capture=capture, current_stage=current_stage)
-        executor_cleanup.attach_capture_reference(capture=capture, trace=trace, result=result)
-        executor_cleanup.stage_cleanup(trace)
-        executor_cleanup.cleanup_workspace(
-            workspace=workspace,
-            use_runtime_workspace=use_runtime_workspace,
-            workspace_dir=workspace_dir,
-            runtime_timeout_seconds=runtime_timeout_seconds,
-            keep_workspace=keep_workspace,
-        )
-        executor_cleanup.finalize_and_attach_trace(
-            trace=trace,
-            result=result,
-            diagnostics_enabled=diagnostics_enabled,
-        )
+        """Finalise capture, trace, and workspace after the run (or an abort).
+
+        Idempotent: the stage body's ``finally`` and the interruption handler
+        below both reach it, and the teardown must run exactly once.
+
+        The sequence runs inside a signal region of the run's cancellation
+        scope, entered only on the main thread — the thread signals are
+        delivered to; on a parallel worker the interruption surfaces on the
+        main thread, whose own drain waits for this teardown, so a region
+        here would only swallow that interruption.
+
+        Which region is used depends on what is already unwinding this call:
+
+        * An interruption is in flight (``KeyboardInterrupt`` from SIGINT or
+          ``OperationCancelled`` from SIGTERM, propagated from a stage or from
+          the handler below): suppress.  A *second* ``SIGINT``/``SIGTERM``
+          landing while the teardown runs still cancels the scope
+          (idempotently) but cannot abort the sequence, and the exception of
+          the first signal keeps propagating unchanged — the exit code stays
+          130/143.
+        * Nothing is in flight (normal completion, the catastrophic-failure
+          shortcut's early return, a failure already converted into a row):
+          defer.  The first signal landing here still cancels the scope, the
+          sequence finishes, and the parked interruption is raised right after
+          it.  Suppressing here would drop the only signal of the run and let
+          it exit as if it had completed.
+        """
+        nonlocal finalized
+        if finalized:
+            return
+        finalized = True
+        scope = cancellation.current_scope()
+        on_main_thread = threading.current_thread() is threading.main_thread()
+        in_flight = sys.exc_info()[1]
+        interrupting = isinstance(in_flight, (KeyboardInterrupt, cancellation.OperationCancelled))
+        region: contextlib.AbstractContextManager[Any]
+        if scope is None or not on_main_thread:
+            region = contextlib.nullcontext()
+        elif interrupting:
+            region = scope.suppress_signal_exceptions()
+        else:
+            region = scope.defer_signals()
+        with region:
+            executor_cleanup.finalize_capture(capture=capture, current_stage=current_stage)
+            executor_cleanup.attach_capture_reference(capture=capture, trace=trace, result=result)
+            executor_cleanup.stage_cleanup(trace)
+            executor_cleanup.cleanup_workspace(
+                workspace=workspace,
+                use_runtime_workspace=use_runtime_workspace,
+                workspace_dir=workspace_dir,
+                runtime_timeout_seconds=runtime_timeout_seconds,
+                keep_workspace=keep_workspace,
+            )
+            executor_cleanup.finalize_and_attach_trace(
+                trace=trace,
+                result=result,
+                diagnostics_enabled=diagnostics_enabled,
+            )
 
     try:
         max_slots, slot_timeout_seconds = _resolve_slot_settings(runtime_config)
@@ -156,6 +217,9 @@ def execute_runtime_test(self, test_case: TestCaseSpec, trial: int = 0) -> TestR
             max_slots,
             timeout_seconds=slot_timeout_seconds,
         ):
+            # The slot is ours: stop here instead of building a workspace the
+            # cancellation has already invalidated.
+            _raise_if_cancelled()
             try:
                 # Stage: workspace_setup  # noqa: ERA001
                 current_stage = "workspace_setup"
@@ -185,6 +249,7 @@ def execute_runtime_test(self, test_case: TestCaseSpec, trial: int = 0) -> TestR
 
                 # Stage: environment_bootstrap  # noqa: ERA001
                 current_stage = "environment_bootstrap"
+                _raise_if_cancelled()
                 runtime_hints_path = executor_stages.stage_environment_bootstrap(
                     trace=trace,
                     workspace_dir=workspace_dir,
@@ -198,6 +263,9 @@ def execute_runtime_test(self, test_case: TestCaseSpec, trial: int = 0) -> TestR
 
                 # Stage: agent_execution  # noqa: ERA001
                 current_stage = "agent_execution"
+                # The run was cancelled while the workspace was prepared:
+                # do not launch a container for it.
+                _raise_if_cancelled()
                 trace.stage_start(current_stage)
                 if effective_runtime_mode == "cage":
                     (
@@ -346,6 +414,7 @@ def execute_runtime_test(self, test_case: TestCaseSpec, trial: int = 0) -> TestR
 
                 # Stage: deterministic_checks  # noqa: ERA001
                 current_stage = "deterministic_checks"
+                _raise_if_cancelled()
                 scorer = _executor_globals().RuntimeScorer(
                     workspace_path=workspace_dir,
                     command_timeout_seconds=runtime_timeout_seconds,
@@ -369,6 +438,7 @@ def execute_runtime_test(self, test_case: TestCaseSpec, trial: int = 0) -> TestR
 
                 # Stage: judge_scoring  # noqa: ERA001
                 current_stage = "judge_scoring"
+                _raise_if_cancelled()
                 with executor_cleanup.application_capture_scope(capture, lane="judge", label="score_runtime"):
                     judge_score, runtime_judge_output = executor_stages.run_judge_scoring(
                         test_case=test_case,
@@ -432,6 +502,11 @@ def execute_runtime_test(self, test_case: TestCaseSpec, trial: int = 0) -> TestR
                     runtime_artifacts=result.runtime_artifacts,
                 )
             except Exception as exc:
+                # An ordinary exception raised while the run was cancelled is
+                # interruption fallout (killed subprocess, teardown error):
+                # propagate the cancellation instead of converting it into a
+                # scored failure row.
+                _raise_if_cancelled()
                 executor_stages.handle_exception(
                     trace=trace,
                     current_stage=current_stage,
@@ -460,6 +535,18 @@ def execute_runtime_test(self, test_case: TestCaseSpec, trial: int = 0) -> TestR
             exc=exc,
         )
         _finalize_runtime()
+    except (cancellation.OperationCancelled, KeyboardInterrupt):
+        # The run was interrupted — while waiting for the host slot or inside
+        # a stage checkpoint.  Close whatever was allocated (no-op when the
+        # stage body already finalised) and let the interruption propagate: a
+        # cancellation is never turned into a scored failure row.
+        _finalize_runtime()
+        raise
+
+    # A cancellation requested after the last stage checkpoint must not be
+    # persisted as a completed outcome: the sequential path would record it
+    # and the parallel worker boundary would have to drop it instead.
+    _raise_if_cancelled()
 
     return result
 

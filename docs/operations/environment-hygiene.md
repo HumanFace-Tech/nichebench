@@ -13,7 +13,9 @@
 
 ## Zombie / Stale-Run Cleanup (OpenCode Cage)
 
-If a `nichebench run` is aborted (ESC, CLI close, shell drop), the cage container and the DDEV project can **survive the wrapper**. Symptoms:
+Cancellation is best-effort, not a bounded shutdown guarantee. `SIGINT` and `SIGTERM` request cooperative cancellation, but a worker blocked in an uninterruptible call can delay process exit. The CLI cannot forcibly stop Python worker threads. `SIGHUP` from a terminal or shell disconnect is not handled as a cancellation signal; `SIGKILL`, host shutdown, and power loss bypass teardown. In each case, a cage container or DDEV project can outlive the CLI, and result persistence may be incomplete.
+
+If a run is interrupted (for example, with Ctrl-C, a closed CLI, or a dropped shell), inspect the host before starting another run. Symptoms include:
 
 - Stray Docker container holding `opencode run ...`
 - Lingering `ddev-nb-drupal-runtime-001-*` containers
@@ -27,29 +29,33 @@ docker ps --format '{{.ID}} {{.Names}}'
 ddev list
 ```
 
-### Clean Up (Safe, Non-Interactive)
+### Recover stale resources
+
+First identify the stale run's cage container and DDEV project from the process list, container names, and `ddev list`. Do not stop unrelated processes, containers, or projects, including any active `opencode . --continue` session. If you cannot confidently match a resource to the interrupted run, leave it in place and investigate before removing it.
+
+After identifying the stale resources, remove only the matching cage and stop the matching DDEV project:
 
 ```bash
-# 1. Kill the stray MUT container
-#    DO NOT kill PID of `opencode . --continue` — that's the active interactive session.
+# Remove only the cage container identified as stale above.
 docker rm -f <cage_container_id_or_name>
 
-# 2. Stop the matching DDEV project and drop its data volume.
+# Stop the matching DDEV project and drop its data volume.
 #    Manual smoke cleanup intentionally uses `ddev stop` (not `ddev delete`,
 #    which is the executor's internal cleanup command).
-ddev stop --remove-data --omit-snapshot nb-drupal-runtime-001-<uuid8>
+ddev stop --remove-data --omit-snapshot <project>
 
-# 3. Poweroff DDEV if you want a fully clean slate.
-ddev poweroff
+# Remove the matching workspace directory only after confirming it is stale.
+rm -rf workspaces/<workspace>
 ```
+
+`ddev poweroff` stops every DDEV project on the host. Use it only when you intend to stop all projects, not as a per-run recovery step. Removing the DDEV project data volume and workspace is destructive; verify both belong to the interrupted run first.
 
 ### Verify
 
-- `pgrep` empty (except the live interactive `opencode . --continue`)
-- `docker ps` shows only `ddev-router` and `ddev-ssh-agent`
-- `ddev list` shows no active DDEV projects
+- No process, container, or DDEV project remains for the interrupted run.
+- Other active containers and DDEV projects remain untouched.
 
-Only then start a fresh canonical run.
+Start another run only after confirming that no stale resources from the interrupted run remain. A successful CLI cancellation message does not guarantee that every worker or resource has stopped.
 
 ## Runtime Pack AGENTS.mut.md Hot-Fix to Port
 

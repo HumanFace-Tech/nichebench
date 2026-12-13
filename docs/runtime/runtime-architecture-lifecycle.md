@@ -57,6 +57,16 @@ deterministic_checks                        final workspace state
 
 Stage evidence is recorded in `runtime_trace.json` with `status: passed | failed | skipped`.
 
+## Cancellation and cleanup
+
+`SIGINT` and `SIGTERM` request cooperative cancellation. Queued work is skipped, and active runtime subprocesses receive a stop request while the executor attempts capture finalization, persistence of completed results, and workspace cleanup. The CLI reports the run as cancelled and exits with `130` for `SIGINT` or `143` for `SIGTERM` when it can complete that reporting path.
+
+Cancellation and cleanup are best-effort. They have no bounded shutdown guarantee. A worker can remain blocked in an uninterruptible subprocess or other call; Python cannot forcibly stop that thread, and it can delay process exit even after the CLI's cleanup wait is interrupted. A subprocess may also finish its current operation before it observes cancellation.
+
+During the first 10 seconds of cleanup, the CLI absorbs one extra signal to give cleanup time to finish. A further signal, or any extra signal after that window, can interrupt the main thread's wait but cannot stop a stuck worker.
+
+The handler covers `SIGINT` and `SIGTERM`, not `SIGHUP`. Closing a terminal or losing a shell can send `SIGHUP`; `SIGKILL`, host shutdown, and power loss also bypass cleanup. In those cases, result persistence and teardown may be incomplete. Check for stale processes, containers, DDEV projects, and workspaces before another run. Follow [Environment Hygiene & Cleanup](../operations/environment-hygiene.md) to inspect and recover resources manually.
+
 ---
 
 ## Cage Mode (Default)
