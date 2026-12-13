@@ -71,4 +71,7 @@ Precedence: **CLI args > env vars > profile > defaults**
 | `src/nichebench/frameworks/drupal/data` | `nichebench-data-drupal` | Quiz / code_gen / bug_fixing tasks |
 | `src/nichebench/frameworks/drupal_runtime/data` | `nichebench-drupal-runtime-pack` | Runtime task manifests, checks, scripts |
 
-Clone with `git clone --recursive` or `git submodule update --init --recursive`.
+Both benchmark data submodules are private. Listing or running tasks requires authorized
+access to the relevant submodule repository; a public-only checkout includes the harness but
+not the task data. With access, clone with `git clone --recursive` or run
+`git submodule update --init --recursive`.

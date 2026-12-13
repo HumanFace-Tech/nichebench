@@ -53,7 +53,7 @@ coding-plan record is the only valid source for it.
 |---|---|
 | Catalogue source | `https://models.dev/api.json`, provider `minimax-coding-plan` |
 | Snapshot sha256 | `745e35ac78aae05f06eb9c3c873072e5ae1e1c658815d18fffb62143f8f5891b` |
-| Upstream checkout | `/tmp/opencode/upstream-20261006-071018` |
+| Upstream checkout | Local source checkout (path omitted) |
 | Upstream HEAD | `f03046d9f558bc54a090363fea48441b05f522bf` |
 | Pinned runtime tag | `v2.2.5` (V2 line; the V1 pin `1.18.3` = `127bdb30784d508cc556c71a0f32b508a3061517` is historical) |
 | Config schema | `https://opencode.ai/config.json` (OpenCode V2) |
@@ -125,7 +125,7 @@ In a profile's `evaluation` block:
 ```yaml
 evaluation:
   runtime_opencode_api_base: "https://api.minimax.io/v1"
-  runtime_opencode_model_config_file: "/workspaces/nichebench/opencode.jsonc"
+  runtime_opencode_model_config_file: "/path/to/nichebench/opencode.jsonc"
   runtime_opencode_model_limits:
     MiniMax-M3:
       context: 1048576
