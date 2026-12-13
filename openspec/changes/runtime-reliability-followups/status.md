@@ -1,7 +1,9 @@
 # Status
 
-Phase 1 implementation: `a45edce` on `feat/runtime-cooperative-cancellation`, based on `d1f3aee`.
-The original checkout, private drafts, stash and supervisor prototype are excluded.
+Phase 1 shipped in `a45edce`. The maintainer merged
+[PR #4](https://github.com/HumanFace-Tech/nichebench/pull/4) as `696d180` on
+2026-12-13 at 23:44 UTC. [CI](https://github.com/HumanFace-Tech/nichebench/actions/runs/49180098659)
+passed on Python 3.13 and 3.14.
 
 - The cancellation-only candidate returned 130 for SIGINT and 143 for SIGTERM.
   No benchmark containers, DDEV projects or workspaces remained. The unrelated
@@ -14,5 +16,4 @@ The original checkout, private drafts, stash and supervisor prototype are exclud
 - The cancellation-only candidate passed 1,645 unit tests (19 skipped), Ruff,
   and mypy. After hook formatting and a test annotation fix, 93 targeted
   tests, Ruff, mypy, and the commit hooks passed.
-- GitHub CLI authentication is unavailable, so no PR has been opened.
 - Phases 2 and 3 have not started.
