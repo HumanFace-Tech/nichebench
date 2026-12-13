@@ -9,14 +9,11 @@ from rich.console import Console
 
 from nichebench.config.nichebench_config import get_config
 from nichebench.core.discovery import discover_frameworks
+from nichebench.execution.cancellation import OperationCancelled, exit_code_for_cancellation
 from nichebench.execution.dispatch import REMOVED_CATEGORIES, REMOVED_CATEGORY_MESSAGE
 from nichebench.execution.orchestrator import TestExecutor
 
-from ..rich_views.run_views import (
-    LiveTestRunner,
-    render_results_saved,
-    render_run_header,
-)
+from ..rich_views.run_views import LiveTestRunner, render_results_saved, render_run_header
 
 app = typer.Typer()
 console = Console()
@@ -126,6 +123,7 @@ def all(
     details_path, summary_path, outdir = executor.setup_results_directory(results_config)
 
     # Execute tests with elegant parallel support
+    cancelled_exc: Optional[BaseException] = None
     with LiveTestRunner(console, framework, category, len(testcases) * effective_trials, parallelism) as runner:
         # Define callbacks for incremental saving and summary updates
         def save_result(result):
@@ -135,15 +133,27 @@ def all(
             executor.update_summary(results, summary_path, profile, eval_config)
 
         # Execute all tests (sequentially or in parallel based on config)
-        executor.execute_tests_parallel(
-            testcases, runner, save_result, update_summary_callback, trials=effective_trials
-        )
+        try:
+            executor.execute_tests_parallel(
+                testcases, runner, save_result, update_summary_callback, trials=effective_trials
+            )
+        except (KeyboardInterrupt, OperationCancelled) as exc:
+            cancelled_exc = exc
 
         # Show completion summary
         runner.show_summary()
 
-    # Show report immediately after run
     from ..rich_views.reports import render_run_completion_report
 
+    if cancelled_exc is not None:
+        console.print(
+            f"[yellow]Run cancelled ({type(cancelled_exc).__name__}): "
+            "completed results preserved; cleanup is best-effort.[/yellow]"
+        )
+        render_run_completion_report(summary_path, details_path)
+        render_results_saved(outdir, console)
+        raise typer.Exit(exit_code_for_cancellation(cancelled_exc))
+
+    # Show report immediately after run
     render_run_completion_report(summary_path, details_path)
     render_results_saved(outdir, console)

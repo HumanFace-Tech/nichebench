@@ -3,6 +3,13 @@
 > **Historical release notes.** Current pins are Python 3.13–3.14, LiteLLM
 > `1.106.7`, and OpenCode `2.2.5`; see `pyproject.toml` and `AGENTS.md`.
 
+## Unreleased — Cooperative cancellation
+
+SIGINT and SIGTERM stop queued work and preserve completed results. The CLI
+attempts to clean up active runtime resources before exiting. Cleanup is
+best-effort, and a stuck worker can still delay exit. See
+[Cancellation and cleanup](./runtime/runtime-architecture-lifecycle.md#cancellation-and-cleanup).
+
 ## Unreleased — Runtime Parallelism
 
 > **2026-11-13**

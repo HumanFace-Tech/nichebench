@@ -30,6 +30,9 @@ Operational constraints
 - When ``fcntl`` is unavailable (non-POSIX platforms) the primitives degrade
   to a no-op that still yields, so the harness keeps working — the host simply
   stops enforcing the cap.
+- Slot waits observe the cancellation token of the calling thread: a
+  cancelled run stops waiting for a slot immediately instead of blocking
+  until the timeout.
 """
 
 from __future__ import annotations
@@ -41,6 +44,8 @@ import re
 import time
 from pathlib import Path
 from typing import Iterator, List, Optional
+
+from nichebench.execution.cancellation import OperationCancelled, current_token
 
 try:  # pragma: no cover - platform dependent
     import fcntl
@@ -68,6 +73,16 @@ class RuntimeHostLockTimeoutError(RuntimeError):
 
 class RuntimeSlotTimeoutError(RuntimeHostLockTimeoutError):
     """Raised when a runtime host slot cannot be acquired in time."""
+
+
+def _raise_if_cancelled() -> None:
+    """Stop a cancelled run before it waits for, or takes, a host slot.
+
+    No-op when the current thread does not belong to a cancellable run.
+    """
+    token = current_token()
+    if token is not None:
+        token.raise_if_cancelled()
 
 
 def _cache_dir(root: Optional[Path] = None) -> Path:
@@ -168,7 +183,11 @@ def runtime_host_slots(
     Raises:
         RuntimeSlotTimeoutError: When no slot became free within
             ``timeout_seconds``.
+        OperationCancelled: When the run this thread belongs to was
+            cancelled while waiting for a slot (or before the wait started).
+            The wait stops immediately instead of blocking until the timeout.
     """
+    _raise_if_cancelled()
     try:
         slots = int(max_slots)
     except (TypeError, ValueError):
@@ -196,6 +215,8 @@ def runtime_host_slots(
     held: List[int] = []
     try:
         while True:
+            # A cancelled run must neither wait for nor take a slot.
+            _raise_if_cancelled()
             for index in range(slots):
                 try:
                     fd = _acquire_slot(slot_dir, index)
@@ -215,7 +236,15 @@ def runtime_host_slots(
                     f"Could not acquire a runtime host slot within {timeout:g} seconds "
                     f"(runtime_max_concurrent_projects={slots}, slot dir {slot_dir})"
                 )
-            time.sleep(min(POLL_INTERVAL_SECONDS, remaining))
+            wait_for = min(POLL_INTERVAL_SECONDS, remaining)
+            token = current_token()
+            if token is not None:
+                # Wake up as soon as the run is cancelled instead of sleeping
+                # out the poll interval.
+                if token.wait(wait_for):
+                    raise OperationCancelled(token.reason)
+            else:
+                time.sleep(wait_for)
         yield slots
     finally:
         for fd in held:
@@ -273,8 +302,7 @@ def exclusive_build_lock(tag: str, timeout_seconds: float = 1800) -> Iterator[No
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 raise RuntimeHostLockTimeoutError(
-                    f"Timed out after {timeout:g} seconds waiting for the image build lock "
-                    f"of '{tag}'"
+                    f"Timed out after {timeout:g} seconds waiting for the image build lock " f"of '{tag}'"
                 )
             time.sleep(min(POLL_INTERVAL_SECONDS, remaining))
         yield
@@ -344,8 +372,7 @@ def exclusive_ddev_start_lock(timeout_seconds: float = 600) -> Iterator[None]:
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 raise RuntimeHostLockTimeoutError(
-                    f"Timed out after {timeout:g} seconds waiting for the DDEV start lock "
-                    f"({lock_path})"
+                    f"Timed out after {timeout:g} seconds waiting for the DDEV start lock " f"({lock_path})"
                 )
             time.sleep(min(POLL_INTERVAL_SECONDS, remaining))
         yield
