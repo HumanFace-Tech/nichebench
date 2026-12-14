@@ -20,4 +20,5 @@ Composer resolves supported major versions at setup, with security checks
 enabled. The first run may need to download packages and container images.
 
 The test cage does not need DDEV inside it: the agent changes a tracked text
-file, while the harness runs real DDEV and Drush on the host.
+file, while the harness runs real DDEV and Drush on the host. See the
+[opt-in test guide](../../../docs/runtime/runtime-public-e2e.md).
