@@ -84,6 +84,12 @@ Columns:
 
 If the row has a judge or configuration error, the report uses `ERROR`/`N/A` for unavailable scores and shows the corresponding error count. Such rows do not contribute to model averages or failed-model counts.
 
+The runtime detail report counts observed and unobserved required commands
+separately for each trial, without printing command text in that section.
+An observation records invocation, not exit status or success. These checks
+still count in the deterministic score and honor the configured criticality.
+For individual entries, see checks of type `required_command` in `checks.json`.
+
 ---
 
 ## Artifact Bundle

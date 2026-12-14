@@ -20,9 +20,7 @@ from rich.console import Console
 from nichebench.cli.rich_views.reports.completion import render_run_completion_report
 from nichebench.cli.rich_views.reports.detail_code import _render_code_details_table
 from nichebench.cli.rich_views.reports.detail_quiz import _render_quiz_details_table
-from nichebench.cli.rich_views.reports.detail_runtime import (
-    _render_runtime_details_table,
-)
+from nichebench.cli.rich_views.reports.detail_runtime import _render_runtime_details_table
 
 # ─── Shared helpers ───────────────────────────────────────────────────────────
 
@@ -538,9 +536,7 @@ class TestCodeFailureCountingFollowsTheRunVerdict:
                 fh.write(json.dumps(row) + "\n")
         return summary_path, details_path
 
-    def test_a_failed_row_above_066_renders_the_failure_table(
-        self, tmp_path: Path, capsys, monkeypatch
-    ):
+    def test_a_failed_row_above_066_renders_the_failure_table(self, tmp_path: Path, capsys, monkeypatch):
         """Regression: the count used ``score <= 0.66``, so a 0.68 failure
         silently skipped the whole detail table."""
         monkeypatch.setenv("COLUMNS", "200")
@@ -554,9 +550,7 @@ class TestCodeFailureCountingFollowsTheRunVerdict:
         assert "Failed Tests: 1" in output
         assert "68%" in output
 
-    def test_the_recorded_threshold_decides_for_rows_without_a_pass_flag(
-        self, tmp_path: Path, capsys, monkeypatch
-    ):
+    def test_the_recorded_threshold_decides_for_rows_without_a_pass_flag(self, tmp_path: Path, capsys, monkeypatch):
         """A result file that predates the ``pass`` flag is judged against the
         threshold the run recorded in ``summary.json`` — its effective
         ``evaluation.judge_threshold`` — not a hardcoded band."""
@@ -572,16 +566,12 @@ class TestCodeFailureCountingFollowsTheRunVerdict:
         }
 
         # Bar raised above the score → the row failed and is reported.
-        summary_path, details_path = self._write_run(
-            tmp_path, [row], config={"evaluation": {"judge_threshold": 1.0}}
-        )
+        summary_path, details_path = self._write_run(tmp_path, [row], config={"evaluation": {"judge_threshold": 1.0}})
         render_run_completion_report(summary_path, details_path)
         assert "borderline" in capsys.readouterr().out
 
         # Same row, threshold at the score → the row passed and is hidden.
-        summary_path, details_path = self._write_run(
-            tmp_path, [row], config={"evaluation": {"judge_threshold": 0.95}}
-        )
+        summary_path, details_path = self._write_run(tmp_path, [row], config={"evaluation": {"judge_threshold": 0.95}})
         render_run_completion_report(summary_path, details_path)
         assert "borderline" not in capsys.readouterr().out
 
@@ -839,9 +829,7 @@ class TestCodeSummaryJudgeErrors:
     def test_config_error_count_is_labelled_separately(self, tmp_path: Path, capsys, monkeypatch):
         """``config_errors`` gets its own column — it is not a judge error."""
         monkeypatch.setenv("COLUMNS", "200")
-        summary_path = self._write_code_summary(
-            tmp_path, judge_errors=0, config_errors=1, attempted_total=2, total=1
-        )
+        summary_path = self._write_code_summary(tmp_path, judge_errors=0, config_errors=1, attempted_total=2, total=1)
 
         render_run_completion_report(summary_path)
 
@@ -1506,9 +1494,7 @@ class TestRenderRunCompletionReportQuiz:
                 test_id="quiz_fail",
             )
         ]
-        summary_path, details_path = self._write_quiz_run(
-            tmp_path, rows, parse_failures=0, parse_failure_reasons={}
-        )
+        summary_path, details_path = self._write_quiz_run(tmp_path, rows, parse_failures=0, parse_failure_reasons={})
         render_run_completion_report(summary_path, details_path)
 
     def test_quiz_summary_shows_llm_scoring(self, tmp_path: Path, capsys, monkeypatch):
@@ -1565,9 +1551,7 @@ class TestRenderRunCompletionReportQuiz:
         render_run_completion_report(clean_path)
         assert "Config Errors" not in capsys.readouterr().out
 
-        dirty_path, _ = self._write_quiz_run(
-            tmp_path, rows, config_errors=1, total=0, passed=0, avg_score=None
-        )
+        dirty_path, _ = self._write_quiz_run(tmp_path, rows, config_errors=1, total=0, passed=0, avg_score=None)
         render_run_completion_report(dirty_path)
         output = capsys.readouterr().out
         assert "Config Errors" in output
@@ -1617,9 +1601,7 @@ class TestReportViewsReuseSummaryNormalizeScore:
 def test_runtime_detail_reports_no_checks_when_runtime_failed_early():
     from rich.console import Console
 
-    from nichebench.cli.rich_views.reports.detail_runtime import (
-        _render_runtime_details_table,
-    )
+    from nichebench.cli.rich_views.reports.detail_runtime import _render_runtime_details_table
 
     console = Console(record=True, width=120)
     _render_runtime_details_table(
@@ -1641,3 +1623,67 @@ def test_runtime_detail_reports_no_checks_when_runtime_failed_early():
     output = console.export_text()
     assert "No deterministic checks ran" in output
     assert "All checks passed" not in output
+
+
+# ─── Tests for the required-command observation panel ─────────────────────────
+
+
+def _req_check(passed: bool) -> dict:
+    """A typed required_command check entry as the runtime payload writes it."""
+    return {"name": "ddev drush cr", "type": "required_command", "passed": passed}
+
+
+def _cells(output: str) -> str:
+    """Flatten the rendered table cells into a single searchable line."""
+    return " ".join(output.replace("│", " ").split())
+
+
+class TestRenderRuntimeRequiredCommandObservations:
+    """Required-command observations are reported per trial, as counts only."""
+
+    def test_one_row_per_trial_keeps_the_early_miss_visible(self):
+        console, buf = _capture_console()
+        rows = [
+            _runtime_row({"checks": [_req_check(False)], "hybrid_score": 0.5}, test_id="rt_obs"),
+            _runtime_row({"checks": [_req_check(True)], "hybrid_score": 0.5}, test_id="rt_obs"),
+        ]
+        _render_runtime_details_table(console, "header", rows)
+        output = buf.getvalue()
+        assert "Required Command Observations" in output
+        flat = _cells(output)
+        assert "rt_obs 1 0 1" in flat
+        assert "rt_obs 2 1 0" in flat
+
+    def test_only_typed_required_commands_are_counted_and_names_stay_hidden(self):
+        console, buf = _capture_console()
+        checks = [
+            _req_check(True),
+            {"name": "example", "type": "fail_to_pass", "passed": False},
+            {"name": "legacy", "passed": True},
+        ]
+        _render_runtime_details_table(
+            console, "header", [_runtime_row({"checks": checks, "hybrid_score": 0.75}, test_id="rt_mixed")]
+        )
+        output = buf.getvalue()
+        section = output.split("Required Command Observations", 1)[1]
+        # The command names stay in the result file, not in this panel.
+        assert "ddev drush cr" not in section
+        assert "example" not in section
+        assert "legacy" not in section
+        assert "rt_mixed 1 1 0" in _cells(output)
+
+    def test_scores_are_unchanged_and_judge_errors_still_report(self):
+        console, buf = _capture_console()
+        error_row = _runtime_error_row(test_id="rt_err")
+        error_row["judge_output"]["checks"] = [_req_check(False)]
+        checks = [_req_check(True), {"name": "example", "type": "fail_to_pass", "passed": True}]
+        scored = {"checks": checks, "hybrid_score": 0.75, "deterministic_gate_passed": True}
+        rows = [_runtime_row(scored, test_id="rt_score"), error_row]
+        _render_runtime_details_table(console, "header", rows)
+        flat = _cells(buf.getvalue())
+        # The observed command still counts as a passed check; score and gate are unchanged.
+        assert "2/2" in flat
+        assert "75.00%" in flat
+        assert "PASS" in flat
+        # A judge-error row still reports its observations.
+        assert "rt_err 1 0 1" in flat

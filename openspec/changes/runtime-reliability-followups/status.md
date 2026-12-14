@@ -27,3 +27,6 @@ passed on Python 3.13 and 3.14.
   scoring. Verified JSONL persistence for all four categories. Full unit
   suite: 1,652 passed, 23 skipped. After review adjustments: 77 focused tests
   passed, 1 skipped; Ruff and mypy passed.
+- 2.2: Runtime details report observed and unobserved commands per trial
+  without printing command text in that section or changing scores. Rendering
+  tests: 167 passed. Full unit suite: 1,655 passed, 23 skipped; Ruff and mypy passed.

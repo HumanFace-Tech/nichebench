@@ -2,7 +2,7 @@
 
 Owner: ``_render_runtime_details_table``.
 
-Renders runtime output in two focused panels:
+Renders runtime output in focused panels:
 
 1. **Narrow primary score table** (~80 cols): Test ID, Gate, Det %, Judge %,
    Hybrid % (or mean±std for multi-trial), Checks passed/total, Trials.
@@ -10,7 +10,13 @@ Renders runtime output in two focused panels:
 
 2. **Failed Checks panel**: wraps freely; does not crush score visibility.
 
-3. **Provenance & Summary panel**: compact secondary panel.
+3. **Required Command Observations panel**: per test and trial, the counts of
+   observed and not-observed required commands.  A ``required_command`` check
+   records that a command was *invoked*, not that it succeeded, so the
+   observation is shown next to the pass/fail check totals, which it still
+   contributes to.
+
+4. **Provenance & Summary panel**: compact secondary panel.
 
 Rows whose judge never produced a usable verdict (``error_kind`` is a
 ``judge_*`` kind or ``config_error``) carry no score: they render as
@@ -58,6 +64,35 @@ def _row_attempts(row: Mapping, judge_output: Any) -> Optional[int]:
     return None
 
 
+# ── Required-command observations ─────────────────────────────────────────────
+
+_REQUIRED_COMMAND_TYPE = "required_command"
+
+
+def _trial_observations(test_id: str, rows: Sequence[Mapping]) -> list:
+    """Return the required-command observation counts of every trial of a test.
+
+    One entry per trial with a typed ``required_command`` check: how many
+    commands were observed and how many were not.  Only counts are reported -
+    the command names stay in the result file.
+    """
+    observations = []
+    for index, row in enumerate(rows, start=1):
+        judge_output = row.get("judge_output")
+        checks = judge_output.get("checks") if isinstance(judge_output, Mapping) else None
+        if not isinstance(checks, (list, tuple)):
+            continue
+        typed = [c for c in checks if isinstance(c, Mapping) and c.get("type") == _REQUIRED_COMMAND_TYPE]
+        if not typed:
+            continue
+        observed = sum(1 for c in typed if c.get("passed") is True)
+        trial = row.get("trial")
+        if not isinstance(trial, int) or isinstance(trial, bool):
+            trial = index
+        observations.append((test_id, trial, observed, len(typed) - observed))
+    return observations
+
+
 def _render_runtime_details_table(console: Console, header_text: str, rows: Sequence[Mapping]):
     """Render a per-test detail table for the ``runtime`` category.
 
@@ -93,6 +128,7 @@ def _render_runtime_details_table(console: Console, header_text: str, rows: Sequ
     failed_checks_by_test: dict = {}
     zero_check_tests: list = []
     judge_errors_by_test: dict = {}
+    observation_rows: list = []
 
     for test_id, test_rows in id_groups.items():
         # Use the last trial's row for metadata (checks, provenance)
@@ -202,6 +238,10 @@ def _render_runtime_details_table(console: Console, header_text: str, rows: Sequ
         failed_check_names = [c.get("name") for c in checks if not c.get("passed")]
         if failed_check_names:
             failed_checks_by_test[test_id] = failed_check_names
+
+        # Collect required-command observations per trial of this test (the
+        # judge-error trials included), so an early miss stays visible.
+        observation_rows.extend(_trial_observations(test_id, test_rows))
 
         # Collect provenance for secondary panel
         base_branch = representative.get("base_branch", "?")
@@ -317,6 +357,37 @@ def _render_runtime_details_table(console: Console, header_text: str, rows: Sequ
                 "[green]All checks passed.[/green]",
                 title="[bold green]Failed Checks[/bold green]",
                 style="green",
+                padding=(1, 0, 0, 0),
+                expand=False,
+                width=80,
+            )
+        )
+
+    # ── Required Command Observations panel (observations, not successes) ──────
+    if observation_rows:
+        otable = Table(
+            header_style="bold magenta",
+            padding=(0, 1),
+            show_lines=True,
+            caption=(
+                "Required-command checks still count toward the check totals and the score "
+                "shown above. An observation only means the command was invoked - it does "
+                "not mean the command succeeded."
+            ),
+        )
+        otable.add_column("Test", style="yellow", width=16)
+        otable.add_column("Trial", style="dim", justify="center", width=6)
+        otable.add_column("Observed", style="green", justify="right", width=10)
+        otable.add_column("Not Observed", style="red", justify="right", width=14)
+
+        for test_id, trial, observed, missed in observation_rows:
+            otable.add_row(str(test_id), str(trial), str(observed), str(missed))
+
+        console.print(
+            Panel(
+                otable,
+                title="[bold magenta]Required Command Observations[/bold magenta]",
+                style="magenta",
                 padding=(1, 0, 0, 0),
                 expand=False,
                 width=80,
