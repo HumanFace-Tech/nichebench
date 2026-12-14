@@ -128,6 +128,10 @@ JSON output (`--json`) for downstream tooling.
 ### Agent execution stalled (no activity)
 - Signals: `failure_class=agent_execution`, code `agent.execution_stalled`.
 - Meaning: no new OpenCode message/part activity within inactivity watchdog threshold.
+- Scoring: inactivity and stop-idle are observations, not root causes. They
+  remain scored failures unless the harness independently identifies an
+  infrastructure failure. Tool names and generic error phrases in the stall
+  message do not establish that.
 - Artifacts to inspect:
   - `runtime_trace.json` (`agent_execution` evidence error)
   - `opencode_session_dump.json` (last event/message timestamp)

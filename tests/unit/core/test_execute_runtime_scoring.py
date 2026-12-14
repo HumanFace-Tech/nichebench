@@ -1137,6 +1137,7 @@ def test_watchdog_stop_idle_skips_checks_and_records_agent_did_not_exit():
     mock_judge.assert_not_called()
     mock_scorer_cls.return_value.run_deterministic_checks.assert_not_called()
     assert result.passed is False
+    assert result.error_kind is None
     assert result.judge_output["catastrophic_failure"] is True
     assert result.judge_output.get("failure_code") == "agent.did_not_exit"
     assert "checks.json" not in result.runtime_artifacts
@@ -1164,9 +1165,63 @@ def test_watchdog_inactivity_skips_checks_and_records_agent_execution_stalled():
     mock_judge.assert_not_called()
     mock_scorer_cls.return_value.run_deterministic_checks.assert_not_called()
     assert result.passed is False
+    assert result.error_kind is None
     assert result.judge_output["catastrophic_failure"] is True
     assert result.judge_output.get("failure_code") == "agent.execution_stalled"
     assert "checks.json" not in result.runtime_artifacts
+
+
+def test_watchdog_stall_with_mixed_infra_text_is_a_scored_zero(tmp_path: Path):
+    """A real stall whose text also mentions ddev/network/permission stays scored.
+
+    The row must land in the summary as a scored zero (total 1, avg_score 0.0)
+    and never in the config_error bucket.
+    """
+    executor = _make_executor({"runtime_mode": "cage", "runtime_enable_diagnostics": True})
+    test_case = _make_catastrophic_test_case()
+
+    with (
+        patch.object(executor, "_run_runtime_preflight_host", return_value=[]),
+        patch.object(executor, "_run_runtime_preflight_workspace", return_value=[]),
+        patch.object(executor, "_inject_task_markdown"),
+        patch.object(
+            executor,
+            "_run_container_runtime_task",
+            side_effect=RuntimeError(
+                "[WATCHDOG:inactivity] ddev drush cr failed: network unreachable (permission denied)"
+            ),
+        ),
+        patch.object(executor.judge_runner, "evaluate_test") as mock_judge,
+        patch("nichebench.execution.orchestrator.RuntimeScorer") as mock_scorer_cls,
+    ):
+        result = executor.execute_runtime_test(test_case)
+
+    mock_judge.assert_not_called()
+    mock_scorer_cls.return_value.run_deterministic_checks.assert_not_called()
+    assert result.passed is False
+    assert result.error_kind is None
+    assert result.judge_output.get("failure_code") == "agent.execution_stalled"
+
+    summary_path = tmp_path / "summary.json"
+    update_summary(
+        results=[result],
+        summary_path=summary_path,
+        category="runtime",
+        framework="drupal_runtime",
+        mut_model_str="test/mut",
+        judge_model_str="test/judge",
+        mut_runner_model_config={},
+        judge_runner_model_config={},
+        profile=None,
+        eval_config={},
+    )
+    summary = json.loads(summary_path.read_text(encoding="utf-8"))
+
+    assert summary["total"] == 1
+    assert summary["attempted_total"] == 1
+    assert summary["config_errors"] == 0
+    assert summary["failed"] == 1
+    assert summary["avg_score"] == 0.0
 
 
 # ---------------------------------------------------------------------------

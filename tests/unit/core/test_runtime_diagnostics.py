@@ -417,10 +417,7 @@ def test_setup_stage_failure_is_infrastructure_even_for_unknown_class(stage):
 
 def test_deterministic_checks_failure_is_not_automatically_infrastructure():
     """A critical check failure is a model failure and stays scored."""
-    from nichebench.execution.diagnostics.trace import (
-        classify_runtime_failure,
-        is_infrastructure_failure,
-    )
+    from nichebench.execution.diagnostics.trace import classify_runtime_failure, is_infrastructure_failure
 
     failure = classify_runtime_failure(
         error="expected file to exist",
@@ -436,10 +433,7 @@ def test_deterministic_checks_failure_is_not_automatically_infrastructure():
 
 def test_agent_execution_model_error_is_not_infrastructure():
     """A genuine agent/model failure during agent_execution stays scored."""
-    from nichebench.execution.diagnostics.trace import (
-        classify_runtime_failure,
-        is_infrastructure_failure,
-    )
+    from nichebench.execution.diagnostics.trace import classify_runtime_failure, is_infrastructure_failure
 
     error = "opencode exited with code 1 after 3 turns"
     failure = classify_runtime_failure(
@@ -469,10 +463,7 @@ def test_known_config_marker_wins_over_model_protocol_class():
     model-protocol mismatch, so a broken harness must not be scored against
     the model just because of that substring.
     """
-    from nichebench.execution.diagnostics.trace import (
-        classify_runtime_failure,
-        is_infrastructure_failure,
-    )
+    from nichebench.execution.diagnostics.trace import classify_runtime_failure, is_infrastructure_failure
 
     error = "unauthorized: authentication required while pulling the tool image"
     failure = classify_runtime_failure(
@@ -656,3 +647,104 @@ def test_lock_timeout_messages_are_infrastructure():
 
     assert is_infrastructure_failure("runtime_execution", "Timed out waiting for the image build lock")
     assert is_infrastructure_failure("runtime_execution", "Timed out waiting for the DDEV start lock")
+
+
+# ---------------------------------------------------------------------------
+# Watchdog stalls: positive evidence required before excluding as infrastructure
+# ---------------------------------------------------------------------------
+
+# The two exact watchdog markers and the failure code each must produce.
+_WATCHDOG_CASES = [
+    ("[WATCHDOG:stop-idle]", "agent.did_not_exit"),
+    ("[WATCHDOG:inactivity]", "agent.execution_stalled"),
+]
+
+# Loose infra text that must lose to an exact watchdog marker when both land
+# in the same attempt's error text: a ddev/drush echo, a network error, a
+# permission complaint.
+_WATCHDOG_LOOSE_TEXTS = [
+    "ddev drush cr failed",
+    "network unreachable",
+    "permission denied",
+]
+
+
+@pytest.mark.parametrize("marker,expected_code", _WATCHDOG_CASES)
+@pytest.mark.parametrize("loose_text", _WATCHDOG_LOOSE_TEXTS)
+def test_watchdog_marker_beats_loose_infra_text(marker, loose_text, expected_code):
+    """Mixed watchdog + infra text classifies as a stall and stays scored."""
+    from nichebench.execution.diagnostics.trace import is_infrastructure_failure
+
+    error = f"{marker} {loose_text} during the agent run"
+    failure = classify_runtime_failure(
+        error=error,
+        failed_critical_check=False,
+        failed_stage="agent_execution",
+    )
+    assert failure.failure_class == "agent_execution"
+    assert failure.failure_code == expected_code
+    assert not is_infrastructure_failure(failure.failure_class, error, failed_stage="agent_execution")
+
+
+@pytest.mark.parametrize("marker,expected_code", _WATCHDOG_CASES)
+def test_watchdog_text_in_setup_stage_still_excluded(marker, expected_code):
+    """Trusted setup-stage evidence keeps excluding the row (positive contrast)."""
+    from nichebench.execution.diagnostics.trace import is_infrastructure_failure
+
+    error = f"{marker} ddev drush cr failed: permission denied"
+    failure = classify_runtime_failure(
+        error=error,
+        failed_critical_check=False,
+        failed_stage="environment_bootstrap",
+    )
+    assert failure.failure_code == expected_code
+    assert is_infrastructure_failure(failure.failure_class, error, failed_stage="environment_bootstrap")
+
+
+@pytest.mark.parametrize("marker,expected_code", _WATCHDOG_CASES)
+def test_watchdog_mixed_text_shortcut_route_stays_scored(marker, expected_code):
+    """Catastrophic-failure route: a mixed watchdog stall is never config_error."""
+    from nichebench.execution.runtime.artifacts.failure_detection import detect_catastrophic_failure
+    from nichebench.execution.runtime.executor.failure_shortcut import apply_failure_shortcut
+
+    result = _runtime_result()
+    trace = RuntimeTrace(test_id="rt")
+    log = "ddev drush cr failed: permission denied" + " " * 200 + marker
+    reason = detect_catastrophic_failure(log, None, None)
+    assert reason is not None
+    apply_failure_shortcut(
+        result=result,
+        catastrophic_reason=reason,
+        diagnostics_enabled=True,
+        runtime_artifacts={},
+        trace=trace,
+        failed_stage="agent_execution",
+    )
+    assert result.passed is False
+    assert result.error_kind is None
+    assert "error_kind" not in result.judge_output
+    assert result.judge_output["failure_code"] == expected_code
+
+
+@pytest.mark.parametrize("marker", [m for m, _ in _WATCHDOG_CASES])
+def test_watchdog_mixed_text_exception_route_stays_scored(marker):
+    """Exception route: the same mixed text through handle_exception stays scored."""
+    from nichebench.execution.runtime.executor.stages import handle_exception
+
+    result = _runtime_result()
+    trace = RuntimeTrace(test_id="rt")
+    trace.stage_start("agent_execution")
+    handle_exception(
+        trace=trace,
+        current_stage="agent_execution",
+        result=result,
+        workspace=None,
+        runtime_timeout_seconds=60,
+        keep_workspace=False,
+        use_runtime_workspace=False,
+        diagnostics_enabled=True,
+        exc=RuntimeError(f"{marker} ddev drush cr failed: network unreachable (permission denied)"),
+    )
+    assert result.passed is False
+    assert result.error_kind is None
+    assert "error_kind" not in result.judge_output

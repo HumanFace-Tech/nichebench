@@ -30,3 +30,8 @@ passed on Python 3.13 and 3.14.
 - 2.2: Runtime details report observed and unobserved commands per trial
   without printing command text in that section or changing scores. Rendering
   tests: 167 passed. Full unit suite: 1,655 passed, 23 skipped; Ruff and mypy passed.
+- 2.3: Evaluator revision 2 keeps watchdog stalls in model averages unless an
+  infrastructure failure is independently established. Tests cover mixed
+  log messages, both watchdog markers, the setup-failure contrast, and a
+  scored-zero result. Full unit suite: 1,669 passed, 23 skipped before the
+  review adjustment. Afterward: 317 focused tests, Ruff, and mypy passed.

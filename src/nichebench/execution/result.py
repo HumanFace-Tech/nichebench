@@ -56,7 +56,7 @@ from nichebench.metrics.types import JUDGE_ERROR_CONFIG
 #: It identifies the *scoring rules* applied to a result — not the benchmark
 #: dataset, not the private task pack and not the package version.  Bump it
 #: whenever the scoring semantics change.
-EVALUATOR_REVISION = "1"
+EVALUATOR_REVISION = "2"
 
 
 def effective_checks_hash(plan: Optional[List[Dict[str, Any]]]) -> str:
