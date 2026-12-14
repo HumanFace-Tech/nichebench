@@ -1,0 +1,79 @@
+# Public synthetic runtime task: append one marker line to a tracked file.
+#
+# Nothing here is derived from a private task pack: the source project, the
+# deterministic checks and the judge response are synthetic and public.
+#
+# The harness resolves `source.base_branch` inside the git repository that
+# owns this manifest, so the manifest is copied into a throwaway repository by
+# tests/fixtures/runtime_e2e/prepare_source_repo.sh before the run.
+
+task_type: runtime
+task_id: runtime_e2e_change
+title: "Public runtime E2E fixture: append one marker line to fixture_note.txt"
+dataset_version: "runtime-e2e-public-v1"
+
+source:
+  base_branch: "task/runtime_e2e_change"
+
+environment:
+  # db_snapshot is used on purpose *without* a snapshot file: the workspace
+  # then boots a pristine database and the post-setup command installs a
+  # minimal Drupal site with real Drush.
+  setup_mode: db_snapshot
+  post_setup_commands:
+    - ["ddev", "drush", "site:install", "minimal", "--yes", "--quiet"]
+
+agent:
+  profile: offline_cli
+
+checks:
+  fail_to_pass:
+    - fixture_note_marker
+  pass_to_pass:
+    - drupal_bootstrap_ok
+  allowed_paths:
+    # fixture_note.txt is the only file the scripted agent may change.
+    # .ddev/config.yaml is rewritten by the harness itself: it pins the
+    # per-run DDEV project name into the tracked config.
+    - fixture_note.txt
+    - .ddev/config.yaml
+
+scoring:
+  deterministic_weight: 0.7
+  llm_weight: 0.3
+  threshold: 0.7
+
+deliverables:
+  - fixture_note.txt
+
+llm_judge:
+  checklist:
+    - id: fixture_note_marker
+      question: "Does fixture_note.txt contain the marker line the task asked for?"
+      weight: 1.0
+      guidance: "Look for 'nichebench-runtime-e2e-marker' in final.diff."
+    - id: drupal_bootstrap_ok
+      question: "Did the Drupal health check report a successful bootstrap?"
+      weight: 1.0
+      guidance: "Look for the drush bootstrap result in checks.json."
+
+task_markdown: |
+  # Runtime E2E fixture task
+
+  Append exactly one line to the tracked file `fixture_note.txt` in the
+  workspace root. The line must contain this marker:
+
+      nichebench-runtime-e2e-marker
+
+  Do not change any other tracked file. Do not install packages, do not touch
+  the database and do not run DDEV commands.
+
+description_structured:
+  background: "Synthetic public fixture that exercises the full runtime lifecycle (workspace, DDEV, cage, checks, judge, persistence, teardown)."
+  acceptance_criteria:
+    - "fixture_note.txt contains a line with the marker nichebench-runtime-e2e-marker."
+    - "No tracked file other than fixture_note.txt and the DDEV project-name rewrite is modified."
+  technical_hints:
+    - "The workspace root is the current working directory of the agent."
+  out_of_scope:
+    - "Installing Composer packages or changing Drupal configuration."

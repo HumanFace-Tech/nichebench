@@ -1,0 +1,69 @@
+# Public synthetic runtime task: the agent blocks so the harness can interrupt.
+#
+# Same synthetic project as runtime_e2e_change, but with its own task id and
+# branch.  The scripted agent (agent/opencode-shim.sh) writes a ready marker
+# into the output island and then blocks, so the harness can send SIGINT to
+# the run and assert that the workspace and the DDEV project are torn down.
+#
+# The run is interrupted before scoring, so no judge response is needed for
+# this task id.
+
+task_type: runtime
+task_id: runtime_e2e_block
+title: "Public runtime E2E fixture: block after the ready marker so the run can be interrupted"
+dataset_version: "runtime-e2e-public-v1"
+
+source:
+  base_branch: "task/runtime_e2e_block"
+
+environment:
+  setup_mode: db_snapshot
+  post_setup_commands:
+    - ["ddev", "drush", "site:install", "minimal", "--yes", "--quiet"]
+
+agent:
+  profile: offline_cli
+
+checks:
+  fail_to_pass:
+    - fixture_note_marker
+  pass_to_pass:
+    - drupal_bootstrap_ok
+  allowed_paths:
+    - fixture_note.txt
+    - .ddev/config.yaml
+
+scoring:
+  deterministic_weight: 0.7
+  llm_weight: 0.3
+  threshold: 0.7
+
+deliverables:
+  - fixture_note.txt
+
+llm_judge:
+  checklist:
+    - id: fixture_note_marker
+      question: "Does fixture_note.txt contain the marker line the task asked for?"
+      weight: 1.0
+    - id: drupal_bootstrap_ok
+      question: "Did the Drupal health check report a successful bootstrap?"
+      weight: 1.0
+
+task_markdown: |
+  # Runtime E2E fixture task (interruptible variant)
+
+  This variant of the fixture intentionally never finishes: the agent is
+  expected to announce that it is ready and then wait, so the harness can
+  interrupt the run and verify the teardown behaviour.
+
+  Do not modify any tracked file.
+
+description_structured:
+  background: "Synthetic public fixture that exercises the interruption path of the runtime lifecycle."
+  acceptance_criteria:
+    - "The run reaches the agent phase and stays there until it is interrupted."
+  technical_hints:
+    - "The ready marker is written to the output island, not into the workspace."
+  out_of_scope:
+    - "Any change to tracked files."

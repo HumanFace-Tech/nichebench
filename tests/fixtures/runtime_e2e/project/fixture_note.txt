@@ -1,0 +1,7 @@
+nichebench runtime E2E fixture note.
+
+The scripted agent appends exactly one marker line to this tracked file:
+
+    nichebench-runtime-e2e-marker: applied by <task id>
+
+Everything else in the repository must stay untouched.

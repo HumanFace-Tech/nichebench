@@ -1,0 +1,21 @@
+# Deterministic checks for the public runtime E2E fixture (interruptible task).
+#
+# Same ids as the change task: the interrupted run never reaches scoring, but
+# the sidecar must exist so the manifest resolves without unknown check ids.
+
+task_id: runtime_e2e_block
+
+checks:
+  - id: fixture_note_marker
+    label: "fixture_note.txt contains the E2E marker line"
+    op: grep_file
+    path: fixture_note.txt
+    pattern: "nichebench-runtime-e2e-marker"
+    critical: true
+
+  - id: drupal_bootstrap_ok
+    label: "Drupal reports a successful bootstrap"
+    op: drush_output_contains
+    command: "status --fields=bootstrap,drupal-version"
+    contains: "Successful"
+    critical: true
