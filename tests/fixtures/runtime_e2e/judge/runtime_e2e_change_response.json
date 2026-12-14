@@ -11,6 +11,6 @@
       "explanation": "checks.json shows the drush health check reporting a successful Drupal bootstrap."
     }
   ],
-  "overall_score": 1.0,
+  "overall_score": 0.5,
   "summary": "The scripted agent appended the required marker line and the Drupal health check is green."
 }
