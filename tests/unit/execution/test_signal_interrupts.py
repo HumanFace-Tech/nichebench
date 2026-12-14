@@ -39,8 +39,8 @@ def fake_task(test_case, runner=None, trial=0):
     if test_case.id == "queued":
         (marker_dir / "queued_started").write_text("yes")
         return TestResult("fw", "runtime", test_case, "mut", "judge")
-    (marker_dir / ("started_" + test_case.id)).write_text("yes")
     try:
+        (marker_dir / ("started_" + test_case.id)).write_text("yes")
         token = cancellation.current_token()
         while token is not None and not token.cancelled:
             time.sleep(0.02)
