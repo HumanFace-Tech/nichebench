@@ -1,0 +1,16 @@
+{
+  "criteria": [
+    {
+      "criterion_id": "fixture_note_marker",
+      "pass": true,
+      "explanation": "final.diff shows the appended line 'nichebench-runtime-e2e-marker: applied by runtime_e2e_change' in fixture_note.txt."
+    },
+    {
+      "criterion_id": "drupal_bootstrap_ok",
+      "pass": true,
+      "explanation": "checks.json shows the drush health check reporting a successful Drupal bootstrap."
+    }
+  ],
+  "overall_score": 0.5,
+  "summary": "The scripted agent appended the required marker line and the Drupal health check is green."
+}

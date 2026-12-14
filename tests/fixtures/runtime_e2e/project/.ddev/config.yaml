@@ -1,0 +1,10 @@
+name: nichebench-runtime-e2e-fixture
+type: drupal
+docroot: web
+php_version: "8.3"
+webserver_type: nginx-fpm
+database:
+  type: mariadb
+  version: "10.11"
+corepack_enable: false
+composer_version: "2"
