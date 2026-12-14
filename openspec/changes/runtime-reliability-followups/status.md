@@ -35,3 +35,17 @@ passed on Python 3.13 and 3.14.
   log messages, both watchdog markers, the setup-failure contrast, and a
   scored-zero result. Full unit suite: 1,669 passed, 23 skipped before the
   review adjustment. Afterward: 317 focused tests, Ruff, and mypy passed.
+
+## Public runtime end-to-end test
+
+[PR #6](https://github.com/HumanFace-Tech/nichebench/pull/6) merged as `27072c2`.
+The end-to-end test remains opt-in.
+
+- `117c8d6`: Public synthetic Drupal fixture and scripted model responses.
+- `5e2fdf6`, `8e82b71`: Diff capture fix and lifecycle tests. Both scenarios
+  passed on Docker 29.6.2 and DDEV 1.25.4. The completed run scored 1.0 and
+  persisted its result and artifacts. SIGINT exited 130 with no scored row.
+  The unrelated DDEV project was unchanged, and no test resources remained.
+- `394d2e0`: Opt-in instructions and coverage limits. The default run skips
+  both tests. Required CI coverage is deferred pending clean-runner evidence.
+- Unit gates: 1,672 passed, 23 skipped; Ruff and mypy passed.

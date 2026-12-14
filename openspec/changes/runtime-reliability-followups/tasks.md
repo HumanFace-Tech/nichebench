@@ -16,7 +16,7 @@
 
 ## 3. Reproducible runtime lifecycle test
 
-- [ ] 3.1 Add a tiny public synthetic fixture and scripted agent and judge responses.
-- [ ] 3.2 Verify real Docker/DDEV setup, scoring, persisted output, teardown, interruption and preservation of an unrelated project.
-- [ ] 3.3 Document opt-in execution. Require CI only after stability is demonstrated.
-- [ ] 3.4 Record commits and test results, then write a short status note.
+- [x] 3.1 Add a public synthetic fixture and scripted agent and judge responses (`117c8d6`).
+- [x] 3.2 Verify real Docker/DDEV setup, scoring, persistence, SIGINT exit 130, and teardown without disturbing an unrelated project (`5e2fdf6`, `8e82b71`). Both live tests passed.
+- [x] 3.3 Document opt-in execution (`394d2e0`). CI remains unchanged until the test is stable on clean runners.
+- [x] 3.4 Record commits and test results in [the status note](status.md).
