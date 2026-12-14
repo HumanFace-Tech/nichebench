@@ -21,11 +21,11 @@ def detect_catastrophic_failure(
     or None if execution appears nominally normal.
     """
     if "[WATCHDOG:stop-idle]" in (run_log or ""):
-        return "Watchdog stop-idle: agent did not exit cleanly"
+        return "[WATCHDOG:stop-idle] Agent did not exit cleanly"
     if "[WATCHDOG:inactivity]" in (mut_output or ""):
-        return f"Watchdog inactivity: agent execution stalled: {(mut_output or '')[:200]}"
+        return f"[WATCHDOG:inactivity] Agent execution stalled: {(mut_output or '')[:200]}"
     if "[WATCHDOG:inactivity]" in (run_log or ""):
-        return f"Watchdog inactivity: agent execution stalled: {(run_log or '')[:200]}"
+        return f"[WATCHDOG:inactivity] Agent execution stalled: {(run_log or '')[:200]}"
     if "[Error:" in (run_log or "") and "timed out" in (run_log or "").lower():
         return f"Agent execution timed out: {(run_log or '')[:200]}"
     if "[Error:" in (mut_output or "") and "timed out" in (mut_output or "").lower():

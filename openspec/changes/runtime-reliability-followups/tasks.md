@@ -4,13 +4,13 @@
 - [x] 1.2 Reconcile onto merged `main`; fix findings and document completed results, best-effort cleanup and stuck-worker limits.
 - [x] 1.3 Run full tests, Ruff, mypy and live SIGINT/SIGTERM checks. Verify task-owned cleanup and unrelated-project preservation.
 - [x] 1.4 Review, scan for secrets, email and home paths, and commit selectively using Conventional Commits.
-- [ ] 1.5 Confirm the feature-branch push, set upstream and open a PR without merging. Record evidence.
+- [x] 1.5 Push with upstream and open [PR #4](https://github.com/HumanFace-Tech/nichebench/pull/4). Maintainer merged it as `696d180`; [CI](https://github.com/HumanFace-Tech/nichebench/actions/runs/49180098659) passed on Python 3.13 and 3.14.
 
 ## 2. Trustworthy evaluation
 
-- [ ] 2.1 Record evaluator revision and effective check hash with every result.
-- [ ] 2.2 Report command observations separately without changing their numeric contribution yet.
-- [ ] 2.3 Require positive evidence before excluding a watchdog stall as infrastructure.
+- [x] 2.1 Record evaluator revision and effective check hash with every result.
+- [x] 2.2 Report command observations separately without changing their numeric contribution yet.
+- [x] 2.3 Require positive evidence before excluding a watchdog stall as infrastructure.
 - [ ] 2.4 Replace one brittle private-pack gate with an authenticated behavior check that verifies an actionable denial and an authorized success. Verify known-good, baseline and always-deny cases privately.
 - [ ] 2.5 Verify and record commits and evidence.
 

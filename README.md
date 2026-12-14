@@ -4,22 +4,21 @@ A CLI benchmarking harness for evaluating LLMs on **framework-specific tasks**. 
 
 Provided by [HumanFace Tech](https://humanfacetech.com).
 
-## Quick Start
+## Install and quick start
 
 ```bash
+# Public-only checkout. This installs the harness, not benchmark task data.
+git clone --no-recurse-submodules https://github.com/HumanFace-Tech/nichebench.git
+cd nichebench
 poetry install
-poetry run nichebench list
-
-# Run a task
-poetry run nichebench run drupal quiz
-poetry run nichebench run drupal_runtime runtime --ids drupal_runtime_001
-
-# Run with specific models
-poetry run nichebench run drupal quiz --model groq/llama-3.1-8b-instant --judge openai/gpt-4o
 
 # Run tests
 poetry run pytest -q tests/unit
 ```
+
+Task commands require the corresponding private dataset submodule. Without access to those repositories,
+the public checkout installs the harness but does not include benchmark tasks to list or run. See
+[Private benchmark data](#private-benchmark-data) if you have access.
 
 ## Task Categories
 
@@ -70,24 +69,26 @@ NICHEBENCH_JUDGE=openai/gpt-4o
 
 ## Private Benchmark Artifacts
 
-Public documentation describes the benchmarking methodology and scoring, not private run outcomes. Raw results, reports, local configs, credentials, and historical internal audits are not committed; historical audits remain local-only.
+Private benchmark outcomes remain private. Public documentation describes the methodology and scoring, not the outcomes of private runs. Raw results, reports, local configs, credentials, and historical internal audits are not committed; historical audits remain local-only.
 
-## Private Test Data
+## Private benchmark data
 
-Test data is stored in private Git submodules to prevent AI training contamination.
+Benchmark task data is stored in private Git submodules. The public repository does not include task
+files. A public-only clone can install and test the harness, but cannot list or run the benchmark tasks
+without access to the relevant submodule repositories.
 
 ```bash
-# Clone with submodules
-git clone --recursive git@github.com:HumanFace-Tech/nichebench.git
-
-# Or for existing clones
+# After cloning, initialize submodules if your account has access
 git submodule update --init --recursive
+
+# Or clone with submodules when you have access
+git clone --recurse-submodules https://github.com/HumanFace-Tech/nichebench.git
 ```
 
-| Submodule | Repo | Purpose |
-|---|---|---|
-| `src/nichebench/frameworks/drupal/data` | `nichebench-data-drupal` | Quiz / code_gen / bug_fixing tasks |
-| `src/nichebench/frameworks/drupal_runtime/data` | `nichebench-drupal-runtime-pack` | Runtime task manifests, checks, scripts |
+Submodule access is managed separately from access to this repository. The submodule URLs use SSH,
+so configure SSH authentication for GitHub with an account that has access to each private repository.
+If initialization fails with a permission error, ask the repository maintainer for access. Do not
+publish or copy task files into this repository.
 
 ## Scoring
 

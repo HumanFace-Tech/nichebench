@@ -146,6 +146,21 @@ class RuntimeTrace:
         return payload
 
 
+# Exact watchdog termination markers, lowercased.  The cage emits them in
+# upper case (``[WATCHDOG:stop-idle]``); classification always matches
+# against lowercased error text.  Both :func:`classify_runtime_failure` and
+# :func:`is_infrastructure_failure` use these so the two sides agree on what
+# counts as a watchdog stall.
+_WATCHDOG_STOP_IDLE_MARKER = "[watchdog:stop-idle]"
+_WATCHDOG_INACTIVITY_MARKER = "[watchdog:inactivity]"
+_WATCHDOG_MARKERS = (_WATCHDOG_STOP_IDLE_MARKER, _WATCHDOG_INACTIVITY_MARKER)
+
+
+def _has_watchdog_marker(text: str) -> bool:
+    """Return True when *text* (already lowercased) carries a watchdog marker."""
+    return any(marker in text for marker in _WATCHDOG_MARKERS)
+
+
 def classify_runtime_failure(error: Optional[str], failed_critical_check: bool, failed_stage: str) -> RuntimeFailure:
     """Classify a runtime failure and produce a stable fingerprint.
 
@@ -161,18 +176,18 @@ def classify_runtime_failure(error: Optional[str], failed_critical_check: bool, 
         failure_class = "deterministic_checks"
         failure_code = "checks.critical_failed"
         confidence = 0.9
+    elif _WATCHDOG_STOP_IDLE_MARKER in text:
+        failure_class = "agent_execution"
+        failure_code = "agent.did_not_exit"
+        confidence = 0.95
+    elif _WATCHDOG_INACTIVITY_MARKER in text:
+        failure_class = "agent_execution"
+        failure_code = "agent.execution_stalled"
+        confidence = 0.95
     elif "ddev" in text or "drush" in text:
         failure_class = "drupal_environment"
         failure_code = "drupal.env_command_failed"
         confidence = 0.9
-    elif "[watchdog:stop-idle]" in text:
-        failure_class = "agent_execution"
-        failure_code = "agent.did_not_exit"
-        confidence = 0.95
-    elif "[watchdog:inactivity]" in text:
-        failure_class = "agent_execution"
-        failure_code = "agent.execution_stalled"
-        confidence = 0.95
     elif failed_stage == "agent_execution" and "timed out" in text and "connection" not in text:
         failure_class = "agent_execution"
         failure_code = "agent.execution_timeout"
@@ -283,6 +298,10 @@ def is_infrastructure_failure(
         # have caused the failure.
         return True
     text = (error or "").lower()
+    if _has_watchdog_marker(text):
+        # A stall marks inactivity, not its cause. Generic text from the same
+        # attempt cannot establish infrastructure failure.
+        return False
     if any(marker in text for marker in _INFRASTRUCTURE_ERROR_MARKERS):
         # A known harness/configuration marker is decisive: a broken image, a
         # missing credential or an unsupported CLI is never a model-quality

@@ -7,10 +7,16 @@ cross-check reason visible.  The code / bug / runtime serialization must
 stay untouched.
 """
 
+import hashlib
+from datetime import date
 from typing import Any, Dict
+from unittest.mock import patch
+
+import pytest
 
 from nichebench.core.datamodel import TestCaseSpec
-from nichebench.execution.result import TestResult
+from nichebench.execution import result as result_module
+from nichebench.execution.result import EVALUATOR_REVISION, TestResult, effective_checks_hash
 
 
 def _make_quiz_result(
@@ -260,3 +266,44 @@ class TestClassicToDictUnchanged:
         assert payload["deterministic_score"] is None
         assert payload["judge_score"] is None
         assert payload["final_score"] is None
+
+
+class TestEvaluatorProvenance:
+    """Every row records the evaluator revision and the effective plan digest."""
+
+    def test_classic_row_records_the_evaluator_provenance(self):
+        payload = _make_quiz_result(judge_output={"pass": True}, passed=True).to_dict()
+
+        assert payload["evaluator_revision"] == EVALUATOR_REVISION
+        assert payload["effective_checks_hash"] == effective_checks_hash([])
+
+    @pytest.mark.parametrize(
+        ("left", "right", "same"),
+        [
+            ([{"name": "a", "critical": True}], [{"critical": True, "name": "a"}], True),
+            ([{"name": "a"}, {"name": "b"}], [{"name": "b"}, {"name": "a"}], False),
+            ([{"name": "a", "command": "cr"}], [{"name": "a", "command": "status"}], False),
+            ([{"name": "a", "critical": True}], [{"name": "a", "critical": False}], False),
+        ],
+    )
+    def test_plan_digest_follows_the_plan_content(self, left, right, same):
+        """Key order does not change the digest; the plan content does."""
+        assert (effective_checks_hash(left) == effective_checks_hash(right)) is same
+
+    def test_unrepresentable_plan_uses_a_distinct_digest(self):
+        """A plan JSON cannot represent never raises and never changes the verdict."""
+        result = _make_quiz_result(judge_output={"pass": True}, passed=True)
+        result.bind_effective_checks([{"name": "a", "released": date(2024, 1, 1)}])
+        payload = result.to_dict()
+
+        assert payload["pass"] is True
+        assert payload["effective_checks_hash"] == hashlib.sha256(b'"unrepresentable"').hexdigest()
+        assert payload["effective_checks_hash"] != effective_checks_hash(None)
+
+    def test_recursive_plan_falls_back_to_the_unresolved_digest(self):
+        """A plan that overflows the encoder falls back instead of failing the run."""
+        result = _make_quiz_result(judge_output={"pass": True}, passed=True)
+        with patch.object(result_module.json, "dumps", side_effect=RecursionError("too deep")):
+            result.bind_effective_checks([{"name": "a"}])
+
+        assert result.effective_checks_hash == hashlib.sha256(b'"unrepresentable"').hexdigest()

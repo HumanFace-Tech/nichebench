@@ -4,7 +4,15 @@
 
 ---
 
-Smoke tests validate the Drupal runtime environment (DDEV, Drush, database, config) using read-only probes. Use this against an isolated/harness-created DDEV workspace or a known task baseline before running full batches.
+Smoke tests validate a Drupal runtime environment (DDEV, Drush, database, and config) using read-only probes. Run them against an isolated, already-bootstrapped workspace before a benchmark batch.
+
+## Public-only checkouts
+
+The harness repository's runtime task data is in a private Git submodule. A public-only checkout does
+not include that task data, so it cannot provide a task baseline for this procedure. The smoke script
+itself is part of the harness and can be run against a separately prepared Drupal DDEV workspace. To
+run benchmark tasks, you need access to and must initialize the relevant private submodule; see the
+[README](../../README.md#private-benchmark-data).
 
 ## Smoke Procedure
 
@@ -12,11 +20,11 @@ Smoke tests are **environment preflight only** — they validate the DDEV/Drush/
 
 The procedure runs five read-only probes against an **existing, already-bootstrapped** DDEV workspace — typically one created by the runtime harness during a prior task execution, or a task baseline that has already been brought up by its owning task pack.
 
-> **Note — bootstrap is owned by the task pack, not the public harness.** This procedure does not bootstrap a fresh baseline. The runtime pack's `scripts/bootstrap_seed.sh` and any Gin/bootstrap fixes live in the private task-pack repository. See your task pack's own bootstrap documentation for bringing up a fresh workspace. The public harness does **not** claim that `bash scripts/bootstrap_seed.sh` succeeds on a fresh private pack checkout.
+> **Bootstrap is owned by the workspace or task pack, not the public harness.** This procedure does not bootstrap a fresh baseline. If you have access to a task pack, use its own documentation to prepare a workspace. This smoke test does not assert that any task-pack bootstrap script works on a fresh checkout.
 
 ```bash
-# 1. Run the smoke script against an existing, already-bootstrapped DDEV workspace
-python /workspaces/nichebench/scripts/runtime_smoke.py \
+# Run from the harness repository root against an existing, bootstrapped workspace
+python scripts/runtime_smoke.py \
   --workspace /path/to/workspace \
   --json
 
