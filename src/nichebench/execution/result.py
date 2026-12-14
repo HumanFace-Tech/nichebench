@@ -31,13 +31,48 @@ Serialization constraints
 stable, flat ``dict`` suitable for JSON serialisation and for merging into
 result reports.  Callers that need a different shape should not patch
 ``to_dict()``; instead transform the dict after the call.
+
+Evaluator provenance
+--------------------
+Every row carries the source-controlled ``evaluator_revision`` and the
+``effective_checks_hash`` of its effective check plan.  The plan is the
+ordered, resolved list of deterministic checks (sidecar criticality included)
+plus the conditional tool-allowlist guard policy.  Check outputs, logs,
+tool observations and workspace/source paths are never part of the digest.
+Classic rows use the empty-plan digest; a runtime row without an available
+plan uses the distinct unresolved-plan digest.
 """
 
+import hashlib
+import json
 import math
-from typing import Any, Dict, Optional
+from typing import Any, Dict, List, Optional
 
 from nichebench.core.datamodel import TestCaseSpec
 from nichebench.metrics.types import JUDGE_ERROR_CONFIG
+
+#: Source-controlled evaluator revision.
+#:
+#: It identifies the *scoring rules* applied to a result — not the benchmark
+#: dataset, not the private task pack and not the package version.  Bump it
+#: whenever the scoring semantics change.
+EVALUATOR_REVISION = "1"
+
+
+def effective_checks_hash(plan: Optional[List[Dict[str, Any]]]) -> str:
+    """Return the SHA-256 digest of the canonical JSON of *plan*.
+
+    The canonical form is compact, key-sorted and list-order preserving.
+    ``None`` is the *unresolved* sentinel (canonical ``null``) and therefore
+    differs from the digest of the empty plan (``[]``) used by classic
+    results. A plan JSON cannot represent uses a separate sentinel digest
+    instead of failing the run.
+    """
+    try:
+        text = json.dumps(plan, sort_keys=True, separators=(",", ":"), allow_nan=False)
+    except (TypeError, ValueError, RecursionError):
+        text = '"unrepresentable"'
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
 
 def _clamp_overall_score(value: Any) -> Optional[float]:
@@ -105,6 +140,13 @@ class TestResult:
         Current trial number (1-indexed) within a multi-trial run.
     trials_total : int
         Total number of trials in the sweep.  Always ``1`` for single runs.
+    evaluator_revision : str
+        Source-controlled revision of the scoring rules applied to the row
+        (see ``EVALUATOR_REVISION``).
+    effective_checks_hash : str
+        SHA-256 digest of the canonical JSON of the effective check plan.
+        An unresolved plan hashes the canonical ``null`` and therefore
+        differs from the empty-plan digest.
     """
 
     def __init__(
@@ -135,6 +177,15 @@ class TestResult:
         self.resolved_flags: Dict[str, bool] = {}
         self.trial: int = 1
         self.trials_total: int = 1
+        self.evaluator_revision: str = EVALUATOR_REVISION
+        # Classic categories have no deterministic check plan (empty plan).
+        # A runtime row stays unresolved until the executor binds the
+        # resolved plan, so an early failure keeps the unresolved digest.
+        self.effective_checks_hash: str = effective_checks_hash([] if category != "runtime" else None)
+
+    def bind_effective_checks(self, plan: Optional[List[Dict[str, Any]]]) -> None:
+        """Store the digest of the resolved effective check plan."""
+        self.effective_checks_hash = effective_checks_hash(plan)
 
     def _is_scoring_error(self) -> bool:
         """Return ``True`` when the row carries a judge or config error kind.
@@ -158,7 +209,8 @@ class TestResult:
         ``framework``, ``category``, ``test_id``, ``summary``, ``mut_model``,
         ``judge_model``, ``judge_method``, ``input``, ``output``, ``gold``,
         ``judge_output``, ``pass``, ``trial``, ``trials_total``,
-        ``judge_attempts``
+        ``judge_attempts``, ``evaluator_revision``,
+        ``effective_checks_hash``
 
         The following keys are present only when their source data is set:
 
@@ -295,5 +347,11 @@ class TestResult:
             d["effective_profile"] = getattr(self, "effective_profile")
         if hasattr(self, "resolved_flags"):
             d["resolved_flags"] = getattr(self, "resolved_flags")
+
+        # Evaluator provenance: the scoring rules and the digest of the
+        # effective check plan (empty plan for classic rows, unresolved
+        # sentinel for a runtime row without a resolved plan).
+        d["evaluator_revision"] = self.evaluator_revision
+        d["effective_checks_hash"] = self.effective_checks_hash
 
         return d

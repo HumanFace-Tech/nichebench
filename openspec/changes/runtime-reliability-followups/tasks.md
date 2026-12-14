@@ -8,7 +8,7 @@
 
 ## 2. Trustworthy evaluation
 
-- [ ] 2.1 Record evaluator revision and effective check hash with every result.
+- [x] 2.1 Record evaluator revision and effective check hash with every result.
 - [ ] 2.2 Report command observations separately without changing their numeric contribution yet.
 - [ ] 2.3 Require positive evidence before excluding a watchdog stall as infrastructure.
 - [ ] 2.4 Replace one brittle private-pack gate with an authenticated behavior check that verifies an actionable denial and an authorized success. Verify known-good, baseline and always-deny cases privately.

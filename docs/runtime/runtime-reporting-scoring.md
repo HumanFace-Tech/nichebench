@@ -155,4 +155,20 @@ results/drupal_runtime/runtime/groq-llama-3.3-70b-versatile/20260615_120000-abcd
   retention to be persisted.
 - Multi-trial runs nest artifacts at `runtime/<test_id>/trial_<n>/`.
 
+### Evaluator provenance
+
+Every new `details.jsonl` row records `evaluator_revision` and
+`effective_checks_hash`. The revision identifies the scoring rules, not the
+benchmark dataset or package version. Bump it in the same change that alters
+scoring semantics.
+
+The SHA-256 hash identifies the ordered, resolved deterministic check plan as
+declared, including sidecar overrides and the tool allowlist enforcement
+setting. It excludes check outputs and trajectory observations. Equal hashes
+do not establish that judge rubrics, hybrid weights, or thresholds match.
+
+Classic results hash `[]`. Runtime rows with no resolved plan hash `null`;
+a resolved plan that cannot be encoded as JSON hashes the JSON string
+`"unrepresentable"`. A plan hash does not mean the checks ran.
+
 Public documentation describes reporting methodology, not private run outcomes. Raw results, reports, local configs, credentials, and historical internal audits are not committed; historical audits remain local-only.

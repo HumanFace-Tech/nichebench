@@ -16,6 +16,8 @@ import yaml
 import nichebench
 from nichebench.core.datamodel import TestCaseSpec
 from nichebench.execution.orchestrator import TestExecutor
+from nichebench.execution.result import effective_checks_hash
+from nichebench.execution.runtime.executor.flow import TOOL_ALLOWLIST_GUARD_POLICY
 from nichebench.execution.runtime.scoring import RuntimeScorer
 from nichebench.execution.runtime.scoring.datamodel import CheckResult
 
@@ -39,6 +41,16 @@ def _make_executor(runtime_config=None):
             judge_config=judge_cfg,
             network_config=network_cfg,
         )
+
+
+def _resolved_checks(tmp_path: Path, sidecar_text: str, raw_checks: dict) -> list[dict]:
+    """Resolve the checks of a synthetic task stored under *tmp_path*."""
+    manifest = tmp_path / "tasks" / "manifest" / "example.yaml"
+    sidecar = tmp_path / "tasks" / "checks" / "example.yaml"
+    sidecar.parent.mkdir(parents=True)
+    sidecar.write_text(sidecar_text, encoding="utf-8")
+    case = TestCaseSpec(id="example", type="runtime", file_path=str(manifest), raw={"checks": raw_checks})
+    return _make_executor()._load_runtime_checks(case)
 
 
 def test_runtime_manifest_id_resolves_to_concrete_check_spec(tmp_path: Path) -> None:
@@ -196,6 +208,32 @@ def test_empty_sidecar_absent_or_invalid_criticality_defaults_to_critical(tmp_pa
     by_command = {c["command"]: c["critical"] for c in checks if c["type"] == "required_command"}
     # Absent key ("absent") and non-boolean overrides all fall back to critical.
     assert by_command == {"ddev drush cr": True, "bad": True, "truthy": True, "absent": True}
+
+
+# --- Effective plan digest ---
+
+
+def test_criticality_override_changes_effective_plan_digest(tmp_path: Path) -> None:
+    """A sidecar criticality override is part of the resolved effective plan."""
+    sidecar_template = (
+        "checks:\n"
+        "  - id: example\n"
+        "    op: file_exists\n"
+        "    path: example\n"
+        "required_command_criticality:\n"
+        '  "ddev drush cr": {value}\n'
+    )
+    raw = {"fail_to_pass": ["example"], "required_commands": ["ddev drush cr"]}
+
+    critical = _resolved_checks(tmp_path / "critical", sidecar_template.format(value="true"), raw)
+    advisory = _resolved_checks(tmp_path / "advisory", sidecar_template.format(value="false"), raw)
+    elsewhere = _resolved_checks(tmp_path / "elsewhere", sidecar_template.format(value="true"), raw)
+
+    assert [check["critical"] for check in advisory] == [True, False]
+    guard = {**TOOL_ALLOWLIST_GUARD_POLICY, "enforce": False}
+    assert effective_checks_hash([*critical, guard]) != effective_checks_hash([*advisory, guard])
+    # The digest describes the plan, never where the task was checked out.
+    assert effective_checks_hash([*critical, guard]) == effective_checks_hash([*elsewhere, guard])
 
 
 # Resolve the pack directories relative to the installed ``nichebench`` package,

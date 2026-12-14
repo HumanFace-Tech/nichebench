@@ -8,6 +8,8 @@ import pytest
 
 from nichebench.core.datamodel import TestCaseSpec
 from nichebench.execution.orchestrator import TestExecutor
+from nichebench.execution.result import effective_checks_hash
+from nichebench.execution.runtime.executor.flow import TOOL_ALLOWLIST_GUARD_POLICY
 from nichebench.execution.runtime.scoring import CheckResult, HybridScore
 from nichebench.execution.summary import update_summary
 
@@ -1190,9 +1192,7 @@ def _hybrid_side_effect(check_results, judge_score, scoring_config=None):
     """Mimic RuntimeScorer.compute_hybrid_score with real values."""
     total = len(check_results)
     deterministic_score = sum(1 for c in check_results if c.passed) / total if total else 1.0
-    final_score = (
-        (deterministic_score * 0.7) + (judge_score * 0.3) if judge_score is not None else deterministic_score
-    )
+    final_score = (deterministic_score * 0.7) + (judge_score * 0.3) if judge_score is not None else deterministic_score
     critical_fail = any(c.is_critical and not c.passed for c in check_results)
     return HybridScore(
         deterministic_score=deterministic_score,
@@ -1382,3 +1382,54 @@ def test_normal_run_unaffected_by_watchdog_config():
     mock_judge.assert_called_once()
     assert result.judge_output.get("catastrophic_failure") is not True
     assert "checks.json" in result.runtime_artifacts
+
+
+# --- Evaluator provenance ---
+
+
+@pytest.mark.parametrize("enforce", [False, True])
+def test_execute_runtime_test_records_the_effective_plan_digest(enforce):
+    """The runtime row records the digest of the plan used for scoring."""
+    executor = _make_executor({"runtime_mode": "cage", "runtime_tool_allowlist_enforce": enforce})
+    checks = [{"op": "file_exists", "path": "web/modules/custom/example.module", "label": "module exists"}]
+    test_case = TestCaseSpec(
+        id="runtime_plan_digest",
+        type="runtime",
+        raw={"checks": checks},
+        prompt="Do the runtime task",
+    )
+
+    with (
+        patch.object(executor, "_run_runtime_preflight_host", return_value=[]),
+        patch.object(executor, "_run_runtime_preflight_workspace", return_value=[]),
+        patch.object(executor, "_inject_task_markdown"),
+        patch.object(
+            executor,
+            "_run_container_runtime_task",
+            return_value=("mut output", "user input", "run log", {}, "image", None),
+        ),
+    ):
+        result = executor.execute_runtime_test(test_case)
+
+    guard = {**TOOL_ALLOWLIST_GUARD_POLICY, "enforce": enforce}
+    assert result.to_dict()["effective_checks_hash"] == effective_checks_hash([*checks, guard])
+
+
+def test_execute_runtime_test_early_failure_keeps_the_unresolved_plan_digest():
+    """A run that fails before the plan is resolved records the unresolved digest."""
+    executor = _make_executor({"runtime_mode": "cage"})
+    test_case = TestCaseSpec(
+        id="runtime_early_failure", type="runtime", raw={"checks": []}, prompt="Do the runtime task"
+    )
+
+    with (
+        patch.object(executor, "_run_runtime_preflight_host", return_value=[]),
+        patch.object(executor, "_run_runtime_preflight_workspace", side_effect=RuntimeError("preflight failed")),
+        patch.object(executor, "_inject_task_markdown"),
+    ):
+        result = executor.execute_runtime_test(test_case)
+
+    payload = result.to_dict()
+
+    assert payload["pass"] is False
+    assert payload["effective_checks_hash"] == effective_checks_hash(None)

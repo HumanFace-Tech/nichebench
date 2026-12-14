@@ -16,4 +16,14 @@ passed on Python 3.13 and 3.14.
 - The cancellation-only candidate passed 1,645 unit tests (19 skipped), Ruff,
   and mypy. After hook formatting and a test annotation fix, 93 targeted
   tests, Ruff, mypy, and the commit hooks passed.
-- Phases 2 and 3 have not started.
+- Follow-ups start from clean `main` at `696d180`. The old checkout, drafts,
+  stash, and supervisor prototype are unchanged. Only the public-checkout
+  docs (`c98324f`) were replayed; the separate Drush scoring changes are not
+  part of cancellation.
+
+## Evaluator validity
+
+- 2.1: Added evaluator revision and effective check hash without changing
+  scoring. Verified JSONL persistence for all four categories. Full unit
+  suite: 1,652 passed, 23 skipped. After review adjustments: 77 focused tests
+  passed, 1 skipped; Ruff and mypy passed.

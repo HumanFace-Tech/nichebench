@@ -61,6 +61,16 @@ def _executor_globals() -> Any:
     return orchestrator
 
 
+#: Policy descriptor of the conditional tool allowlist guard.  The guard only
+#: materialises when the run shows tool usage, but its policy belongs to the
+#: evaluation plan: the plan digest must never depend on run observations.
+TOOL_ALLOWLIST_GUARD_POLICY = {
+    "name": "tool_allowlist_guard",
+    "type": "tool_allowlist",
+    "conditional": True,
+}
+
+
 def _resolve_slot_settings(runtime_config: Dict[str, Any]) -> tuple[int, float]:
     """Resolve the host-slot count and the slot wait timeout.
 
@@ -260,6 +270,14 @@ def execute_runtime_test(self, test_case: TestCaseSpec, trial: int = 0) -> TestR
                     test_case=test_case,
                 )
                 checks_config = self._load_runtime_checks(test_case)
+                # Evaluator provenance: hash the resolved plan before the
+                # agent runs, so every runtime row records the plan that was
+                # actually resolved.  The tool allowlist enforcement setting
+                # is resolved once here and reused by the guard below.
+                tool_allowlist_enforce = bool(runtime_config.get("runtime_tool_allowlist_enforce", False))
+                result.bind_effective_checks(
+                    [*checks_config, {**TOOL_ALLOWLIST_GUARD_POLICY, "enforce": tool_allowlist_enforce}]
+                )
 
                 # Stage: agent_execution  # noqa: ERA001
                 current_stage = "agent_execution"
@@ -421,7 +439,6 @@ def execute_runtime_test(self, test_case: TestCaseSpec, trial: int = 0) -> TestR
                     run_log_path=workspace_dir / "results" / "run" / "run.log",
                 )
                 check_results = scorer.run_deterministic_checks(checks_config)
-                tool_allowlist_enforce = bool(runtime_config.get("runtime_tool_allowlist_enforce", False))
                 tool_allowlist_check = RuntimeExecutionMixin._build_tool_allowlist_check(
                     trajectory, rejected_tool_attempts, enforce=tool_allowlist_enforce
                 )
